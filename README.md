@@ -15,7 +15,7 @@ Further development needed:
 * _Metal Finish_ - a simulation of the Biyang Metal End pedal.
 * _Modelled Guitar_ - a start on a physically modelled electric guitar - very much a prototype.
 * _Pincher_ - an effect to create the sound of a pinch harmonic when applied to a guitar sample.
-* _Phaser_ - an emultion of an MXR Phase 90 phaser pedal.
+* _Phaser_ - an emulation of an MXR Phase 90 phaser pedal.
 * _Pony_ - an envelope filter style effect to simulate a Morley Bad Horsie wah.
 * _Robin_ - an amp simulation of a Peavey Bandit 112 "red stripe" Transtube amp.
 

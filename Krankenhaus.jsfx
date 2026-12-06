@@ -1,0 +1,218 @@
+desc:22electrodes Krankenhaus Preamp
+author: garrettendi, Google Gemini
+version:0.1
+tags:guitar amp distortion preamp high-gain
+
+// Sliders match the physical Krankenstein Krank Channel layout
+slider1:7.0<0,10,0.1>Gain
+slider2:0<0,1,1{Off (Stock),On (Pull Hot-Rod Boost)}>Master Pull-Boost
+slider3:5.0<0,10,0.1>Bass
+slider4:5.0<0,10,0.1>Midrange
+slider5:6.5<0,10,0.1>Treble
+slider6:5.0<0,10,0.1>Sweep (Mid Voicing)
+slider7:5.0<0,10,0.1>Presence
+slider8:-6.0<-36,12,0.1>Master Volume (dB)
+slider9:1<0,1,1{Off,2x Oversampling}>Anti-Aliasing
+
+in_pin:Input L
+in_pin:Input R
+out_pin:Output L
+out_pin:Output R
+
+@init
+// Helper functions for 1-pole RC filters
+function set_lp(freq, sr) instance(a, b) (
+  b = exp(-2.0 * $pi * freq / sr);
+  a = 1.0 - b;
+);
+
+function set_hp(freq, sr) instance(a, b, x1, y1) (
+  b = exp(-2.0 * $pi * freq / sr);
+  a = (1.0 + b) * 0.5;
+);
+
+function proc_lp(x) instance(a, b, y1) (
+  y1 = a * x + b * y1;
+  y1;
+);
+
+function proc_hp(x) instance(a, b, x1, y1) (
+  y1 = a * (x - x1) + b * y1;
+  x1 = x;
+  y1;
+);
+
+// Asymmetric 12AX7 triode waveshaper with grid conduction & cathode bias shift
+function triode_stage(x, bias, pos_sat, neg_sat) local(v, out) (
+  v = x + bias;
+  v >= 0 ? (
+    // Grid conduction compression (soft top)
+    out = pos_sat * (1.0 - exp(-v / pos_sat));
+  ) : (
+    // Cutoff region (harder knee)
+    out = -neg_sat * (1.0 - exp(v / neg_sat));
+  );
+  // Remove DC offset introduced by asymmetry
+  out - (pos_sat * (1.0 - exp(-bias / pos_sat)));
+);
+
+// Initialize filter states
+dc_block.y1 = 0;
+
+@slider
+// Parameter scaling
+gain_amt = 1.0 + (slider1 / 10.0) * 28.0;
+boost_mult = slider2 ? 1.85 : 1.0;
+
+bass_db = (slider3 - 5.0) * 2.4;
+mid_db  = (slider4 - 5.0) * 3.0;
+treb_db = (slider5 - 5.0) * 2.8;
+pres_db = (slider7 - 5.0) * 2.5;
+
+// Sweep control shifts the mid-scoop notch from ~350Hz (CCW) to ~950Hz (CW)
+sweep_freq = 350.0 + (slider6 / 10.0) * 600.0;
+
+master_vol = 10 ^ (slider8 / 20.0);
+os_on = slider9;
+
+// Effective sample rate for oversampling
+eff_sr = os_on ? srate * 2.0 : srate;
+
+// --- Stage Coupling & Voicing Filters (Krankenstein Circuit Values) ---
+// Input grid stopper + tight bass coupling (0.022uF into 1M/470k)
+in_hp.set_hp(85.0, eff_sr);
+in_lp.set_lp(6500.0, eff_sr);
+
+// Stage 1 -> Stage 2 interstage (tightens low end before heavy clipping)
+s1_hp.set_hp(140.0, eff_sr);
+s1_lp.set_lp(5800.0, eff_sr);
+
+// Stage 2 -> Stage 3 (470pF bright bypass + 470k voltage divider)
+s2_hp.set_hp(220.0, eff_sr);
+s2_lp.set_lp(5200.0, eff_sr);
+
+// Stage 3 -> Stage 4 (Signature Krankenstein 2.7k cathode stage)
+s3_hp.set_hp(180.0, eff_sr);
+s3_lp.set_lp(4800.0, eff_sr);
+
+// DC blocker before tone stack
+dc_block.set_hp(20.0, eff_sr);
+
+// Tone stack & Presence filters (computed at base srate)
+// Bass shelf (~110 Hz)
+w_b = 2.0 * $pi * 110.0 / srate;
+alpha_b = sin(w_b) / 1.414;
+A_b = 10 ^ (bass_db / 40.0);
+b0_b =    A_b * ((A_b + 1.0) - (A_b - 1.0) * cos(w_b) + 2.0 * sqrt(A_b) * alpha_b);
+b1_b = 2.0 * A_b * ((A_b - 1.0) - (A_b + 1.0) * cos(w_b));
+b2_b =    A_b * ((A_b + 1.0) - (A_b - 1.0) * cos(w_b) - 2.0 * sqrt(A_b) * alpha_b);
+a0_b =           (A_b + 1.0) + (A_b - 1.0) * cos(w_b) + 2.0 * sqrt(A_b) * alpha_b;
+a1_b =   -2.0 * ((A_b - 1.0) + (A_b + 1.0) * cos(w_b));
+a2_b =           (A_b + 1.0) + (A_b - 1.0) * cos(w_b) - 2.0 * sqrt(A_b) * alpha_b;
+b0_b /= a0_b; b1_b /= a0_b; b2_b /= a0_b; a1_b /= a0_b; a2_b /= a0_b;
+
+// Midrange / Sweep peaking filter (Q = 1.6 for aggressive Krank scoop/boost)
+w_m = 2.0 * $pi * sweep_freq / srate;
+alpha_m = sin(w_m) / (2.0 * 1.6);
+A_m = 10 ^ (mid_db / 40.0);
+b0_m = 1.0 + alpha_m * A_m;
+b1_m = -2.0 * cos(w_m);
+b2_m = 1.0 - alpha_m * A_m;
+a0_m = 1.0 + alpha_m / A_m;
+a1_m = -2.0 * cos(w_m);
+a2_m = 1.0 - alpha_m / A_m;
+b0_m /= a0_m; b1_m /= a0_m; b2_m /= a0_m; a1_m /= a0_m; a2_m /= a0_m;
+
+// Treble high-shelf (~2.4 kHz)
+w_t = 2.0 * $pi * 2400.0 / srate;
+alpha_t = sin(w_t) / 1.414;
+A_t = 10 ^ (treb_db / 40.0);
+b0_t =    A_t * ((A_t + 1.0) + (A_t - 1.0) * cos(w_t) + 2.0 * sqrt(A_t) * alpha_t);
+b1_t = -2.0 * A_t * ((A_t - 1.0) + (A_t + 1.0) * cos(w_t));
+b2_t =    A_t * ((A_t + 1.0) + (A_t - 1.0) * cos(w_t) - 2.0 * sqrt(A_t) * alpha_t);
+a0_t =           (A_t + 1.0) - (A_t - 1.0) * cos(w_t) + 2.0 * sqrt(A_t) * alpha_t;
+a1_t =    2.0 * ((A_t - 1.0) - (A_t + 1.0) * cos(w_t));
+a2_t =           (A_t + 1.0) - (A_t - 1.0) * cos(w_t) - 2.0 * sqrt(A_t) * alpha_t;
+b0_t /= a0_t; b1_t /= a0_t; b2_t /= a0_t; a1_t /= a0_t; a2_t /= a0_t;
+
+// Presence power-amp negative feedback simulation (~4.2 kHz resonant shelf)
+w_p = 2.0 * $pi * 4200.0 / srate;
+alpha_p = sin(w_p) / 1.2;
+A_p = 10 ^ (pres_db / 40.0);
+b0_p =    A_p * ((A_p + 1.0) + (A_p - 1.0) * cos(w_p) + 2.0 * sqrt(A_p) * alpha_p);
+b1_p = -2.0 * A_p * ((A_p - 1.0) + (A_p + 1.0) * cos(w_p));
+b2_p =    A_p * ((A_p + 1.0) + (A_p - 1.0) * cos(w_p) - 2.0 * sqrt(A_p) * alpha_p);
+a0_p =           (A_p + 1.0) - (A_p - 1.0) * cos(w_p) + 2.0 * sqrt(A_p) * alpha_p;
+a1_p =    2.0 * ((A_p - 1.0) - (A_p + 1.0) * cos(w_p));
+a2_p =           (A_p + 1.0) - (A_p - 1.0) * cos(w_p) - 2.0 * sqrt(A_p) * alpha_p;
+b0_p /= a0_p; b1_p /= a0_p; b2_p /= a0_p; a1_p /= a0_p; a2_p /= a0_p;
+
+// Core Preamp Tube Cascade function (runs at 1x or 2x oversampled rate)
+function process_preamp(sig) local(v) (
+  // Input conditioning
+  v = in_hp.proc_hp(sig);
+  v = in_lp.proc_lp(v);
+
+  // V1B: First Gain Stage (Clean/High-Headroom Input Buffer)
+  v = triode_stage(v * 2.2 * boost_mult, 0.15, 1.2, 1.4);
+  v = s1_hp.proc_hp(v);
+  v = s1_lp.proc_lp(v);
+
+  // Gain Potentiometer + V2A: Second Gain Stage (Primary Saturation)
+  v = triode_stage(v * gain_amt * 0.45, 0.22, 0.95, 1.15);
+  v = s2_hp.proc_hp(v);
+  v = s2_lp.proc_lp(v);
+
+  // V2B: Third Gain Stage (Cold Clipper / Compression Stage)
+  v = triode_stage(v * 3.8, 0.35, 0.85, 0.70);
+  v = s3_hp.proc_hp(v);
+  v = s3_lp.proc_lp(v);
+
+  // V3A: Fourth Gain Stage (Krankenstein 2.7k Cathode Bias Stage)
+  // Higher bias & tighter clipping than Rev1 (which uses 4.7k)
+  v = triode_stage(v * 2.6, 0.28, 0.90, 0.80);
+
+  // Cathode Follower / DC Blocker before Tone Stack
+  dc_block.proc_hp(v);
+);
+
+@sample
+// Sum stereo input to mono for authentic single-channel amp behavior
+in_mono = (spl0 + spl1) * 0.5;
+
+// Run Preamp (with optional 2x linear-interpolated oversampling)
+os_on ? (
+  mid_sample = 0.5 * (prev_in + in_mono);
+  prev_in = in_mono;
+  out1 = process_preamp(mid_sample);
+  out2 = process_preamp(in_mono);
+  pre_out = 0.5 * (out1 + out2);
+) : (
+  pre_out = process_preamp(in_mono);
+);
+
+// --- Passive/Active FMV-Style Tone Stack + Sweep ---
+// Bass Biquad
+y_b = b0_b * pre_out + b1_b * x1_b + b2_b * x2_b - a1_b * y1_b - a2_b * y2_b;
+x2_b = x1_b; x1_b = pre_out; y2_b = y1_b; y1_b = y_b;
+
+// Mid/Sweep Biquad
+y_m = b0_m * y_b + b1_m * x1_m + b2_m * x2_m - a1_m * y1_m - a2_m * y2_m;
+x2_m = x1_m; x1_m = y_b; y2_m = y1_m; y1_m = y_m;
+
+// Treble Biquad
+y_t = b0_t * y_m + b1_t * x1_t + b2_t * x2_t - a1_t * y1_t - a2_t * y2_t;
+x2_t = x1_t; x1_t = y_m; y2_t = y1_t; y1_t = y_t;
+
+// Presence Biquad
+y_p = b0_p * y_t + b1_p * x1_p + b2_p * x2_p - a1_p * y1_p - a2_p * y2_p;
+x2_p = x1_p; x1_p = y_t; y2_p = y1_p; y1_p = y_p;
+
+// Output Stage & Master Volume
+final_out = y_p * master_vol * 0.35;
+
+// Soft safety limiter (simulates 6L6/5881 power tube saturation ceiling)
+final_out = 0.95 * (final_out / sqrt(1.0 + final_out * final_out));
+
+spl0 = final_out;
+spl1 = final_out;

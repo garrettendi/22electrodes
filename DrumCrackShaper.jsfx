@@ -1,0 +1,65 @@
+desc:22electrodes Drum Crack Shaper
+author: garrettendi, Google Gemini
+version:0.1
+tags:drums transient
+// Author: Custom JSFX
+// License: GPL
+// Provides a single-knob transient shaper tuned to accent snare/drum crack (approx. 2kHz - 5kHz).
+
+slider1:crack_amount(0, 0, 100, 1) <0,100,1> - Crack Amount (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+@init
+  // Bandpass filter coefficients for crack detection/enhancement (approx 3.5 kHz center)
+  // Low-pass and High-pass single pole filters
+  lp_state_l = lp_state_r = 0;
+  hp_state_l = hp_state_r = 0;
+  
+  // Cutoff frequencies
+  fc_hp = 2000 / srate; // High-pass around 2 kHz
+  fc_lp = 6000 / srate; // Low-pass around 6 kHz
+  
+  alpha_hp = fc_hp / (1 + fc_hp);
+  alpha_lp = fc_lp / (1 + fc_lp);
+
+@slider
+  gain_boost = crack_amount / 100.0; // 0.0 to 1.0 scaling
+
+@block
+
+@sample
+  // Process Left Channel
+  in_l = spl0;
+  
+  // High-pass filter
+  hp_l = hp_state_l + alpha_hp * (in_l - hp_state_l);
+  hp_state_l = hp_l;
+  highs_l = in_l - hp_l;
+  
+  // Low-pass filter the high-pass result to isolate mid-high crack range
+  lp_l = lp_state_l + alpha_lp * (highs_l - lp_state_l);
+  lp_state_l = lp_l;
+  
+  // Simple envelope/transient enhancement on the crack band
+  // Add proportional gain to the filtered high-mid crack frequency band
+  crack_l = lp_l * (1.0 + (gain_boost * 4.0));
+  
+  // Blend back with original signal proportionally to the knob
+  spl0 = in_l + (crack_l - lp_l) * gain_boost;
+
+  // Process Right Channel
+  in_r = spl1;
+  
+  hp_r = hp_state_r + alpha_hp * (in_r - hp_state_r);
+  hp_state_r = hp_r;
+  highs_r = in_r - hp_r;
+  
+  lp_r = lp_state_r + alpha_lp * (highs_r - lp_state_r);
+  lp_state_r = lp_r;
+  
+  crack_r = lp_r * (1.0 + (gain_boost * 4.0));
+  spl1 = in_r + (crack_r - lp_r) * gain_boost;

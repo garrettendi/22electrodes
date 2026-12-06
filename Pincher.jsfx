@@ -1,0 +1,130 @@
+desc:Pinch Harmonic Simulator (DI Guitar)
+author: garrettendi, Google Gemini
+version:0.1
+tags: guitar harmonic distortion filter
+
+// Sliders (Automate slider1 via MIDI CC or envelope to act as your momentary button)
+slider1:0<0,1,1{Bypass (Clean),ENGAGE PINCH}>Engage Pinch Harmonic
+slider2:4<2,7,1{2nd (Octave),3rd (Octave + 5th),4th (2 Octaves),5th (2 Oct + Maj 3rd),6th (2 Oct + 5th),7th (Squeal)}>Target Harmonic
+slider3:65<0,100,1>Harmonic Focus / Resonance (%)
+slider4:24<0,48,1>Pre-Amp Squeeze / Gain (dB)
+slider5:6<0,15,0.5>Output Level (dB)
+
+@init
+// Filter state variables
+n_x1 = n_x2 = n_y1 = n_y2 = 0;
+b_x1 = b_x2 = b_y1 = b_y2 = 0;
+p_x1 = p_x2 = p_y1 = p_y2 = 0;
+lp_y1 = 0;
+
+// Pitch tracking variables
+prev_sample = 0;
+samples_since_zc = 0;
+detected_freq = 110; // Default A2
+smooth_freq = 110;
+engage_smooth = 0;
+
+@slider
+engaged = slider1;
+harmonic_mult = slider2;
+q_factor = 4 + (slider3 / 100) * 26; // Maps 0-100% to Q of 4 to 30
+drive_gain = 10 ^ (slider4 / 20);
+out_gain = 10 ^ (slider5 / 20);
+
+@sample
+// 1. Input conditioning (Mono sum for accurate pitch tracking on clean DI)
+in_mono = (spl0 + spl1) * 0.5;
+
+// Simple 1-pole Lowpass at ~800Hz strictly for the pitch detector 
+// (prevents fret noise or pick clicks from tricking the zero-crossing tracker)
+lp_alpha = 2 * $pi * 800 / srate;
+lp_y1 += lp_alpha * (in_mono - lp_y1);
+
+// 2. Zero-Crossing Pitch Detection (Positive-going crossings)
+samples_since_zc += 1;
+(prev_sample <= 0 && lp_y1 > 0) ? (
+  // Ensure period is within realistic guitar range (~70Hz Low D to ~1200Hz 22nd fret)
+  (samples_since_zc > (srate / 1200) && samples_since_zc < (srate / 70)) ? (
+    detected_freq = srate / samples_since_zc;
+  );
+  samples_since_zc = 0;
+);
+prev_sample = lp_y1;
+
+// Smooth the detected frequency to prevent filter zipper noise during vibrato/bends
+smooth_freq += 0.015 * (detected_freq - smooth_freq);
+
+// Smooth the engage button state (~5ms crossfade to prevent clicks)
+engage_smooth += 0.005 * (engaged - engage_smooth);
+
+// Only run heavy DSP if engaged or fading out
+engage_smooth > 0.0001 ? (
+
+  // --- STAGE A: NOTCH FILTER (Kills the fundamental note) ---
+  w0_n = 2 * $pi * smooth_freq / srate;
+  cos_n = cos(w0_n);
+  alpha_n = sin(w0_n) / (2 * 2.5); // Q = 2.5 for solid fundamental rejection
+  
+  b0_n = 1;
+  b1_n = -2 * cos_n;
+  b2_n = 1;
+  a0_n = 1 + alpha_n;
+  a1_n = -2 * cos_n;
+  a2_n = 1 - alpha_n;
+
+  notched = (b0_n/a0_n)*in_mono + (b1_n/a0_n)*n_x1 + (b2_n/a0_n)*n_x2 - (a1_n/a0_n)*n_y1 - (a2_n/a0_n)*n_y2;
+  n_x2 = n_x1; n_x1 = in_mono;
+  n_y2 = n_y1; n_y1 = notched;
+
+  // --- STAGE B: RESONANT BANDPASS (Isolates the pinch overtone) ---
+  target_f = min(smooth_freq * harmonic_mult, srate * 0.45);
+  w0_b = 2 * $pi * target_f / srate;
+  cos_b = cos(w0_b);
+  alpha_b = sin(w0_b) / (2 * q_factor);
+
+  b0_b = alpha_b;
+  b1_b = 0;
+  b2_b = -alpha_b;
+  a0_b = 1 + alpha_b;
+  a1_b = -2 * cos_b;
+  a2_b = 1 - alpha_b;
+
+  // Mix 80% isolated harmonic with 20% notched signal so it retains pick attack
+  bandpassed = (b0_b/a0_b)*notched + (b1_b/a0_b)*b_x1 + (b2_b/a0_b)*b_x2 - (a1_b/a0_b)*b_y1 - (a2_b/a0_b)*b_y2;
+  b_x2 = b_x1; b_x1 = notched;
+  b_y2 = b_y1; b_y1 = bandpassed;
+
+  harm_signal = (bandpassed * 2.5) + (notched * 0.15);
+
+  // --- STAGE C: ASYMMETRIC SATURATION (Creates pinch harmonic "chirp" & sustain) ---
+  driven = harm_signal * drive_gain;
+  // Asymmetric soft/hard clipping adds even + odd harmonics
+  driven > 0 ? (
+    clipped = 1 - exp(-driven);
+  ) : (
+    clipped = -1 + exp(driven * 1.2);
+  );
+
+  // --- STAGE D: PRESENCE SHELF (~2.5kHz boost for amp-ready bite) ---
+  w0_p = 2 * $pi * 2500 / srate;
+  cos_p = cos(w0_p);
+  alpha_p = sin(w0_p) / 1.414;
+  A_p = 10 ^ (6 / 40); // +6dB boost
+  
+  b0_p = A_p * ((A_p + 1) + (A_p - 1)*cos_p + 2*sqrt(A_p)*alpha_p);
+  b1_p = -2 * A_p * ((A_p - 1) + (A_p + 1)*cos_p);
+  b2_p = A_p * ((A_p + 1) + (A_p - 1)*cos_p - 2*sqrt(A_p)*alpha_p);
+  a0_p = (A_p + 1) - (A_p - 1)*cos_p + 2*sqrt(A_p)*alpha_p;
+  a1_p = 2 * ((A_p - 1) - (A_p + 1)*cos_p);
+  a2_p = (A_p + 1) - (A_p - 1)*cos_p - 2*sqrt(A_p)*alpha_p;
+
+  wet = (b0_p/a0_p)*clipped + (b1_p/a0_p)*p_x1 + (b2_p/a0_p)*p_x2 - (a1_p/a0_p)*p_y1 - (a2_p/a0_p)*p_y2;
+  p_x2 = p_x1; p_x1 = clipped;
+  p_y2 = p_y1; p_y1 = wet;
+
+  wet *= out_gain;
+
+  // Crossfade between dry input and pinch harmonic wet signal
+  spl0 = spl0 * (1 - engage_smooth) + wet * engage_smooth;
+  spl1 = spl1 * (1 - engage_smooth) + wet * engage_smooth;
+);

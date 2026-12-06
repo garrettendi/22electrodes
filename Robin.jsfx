@@ -1,0 +1,529 @@
+desc:22electrodes Robin Amp Sim
+author: AI Assistant
+version: 1.2
+tags: guitar amp distortion clean overdrive transtube
+
+slider1:1<0,1,1{Clean,Lead (Drive)}>Channel Select
+slider2:1<0,2,1{Vintage,Classic,Warm}>Clean Voicing Switch
+slider3:1<0,2,1{Vintage,High Gain,Modern}>Lead Voicing Switch
+slider4:5.5<0,10,0.1>Pre-Gain (Volume / Drive)
+slider5:5.0<0,10,0.1>Low (Bass)
+slider6:5.0<0,10,0.1>Mid
+slider7:5.0<0,10,0.1>High (Treble)
+slider8:7.5<0,10,0.1>T-Dynamics (Headroom %)
+slider9:5.0<0,10,0.1>Post-Gain (Output)
+slider10:1<0,1,1{Off (Use External IR),On (1x12 Sheffield Sim)}>Built-in Cab Sim
+
+@init
+// Helper functions for biquad filters
+function biquad_init() (
+  this.x1 = this.x2 = this.y1 = this.y2 = 0;
+);
+
+function biquad_process(x) local(y) (
+  y = this.b0*x + this.b1*this.x1 + this.b2*this.x2 - this.a1*this.y1 - this.a2*this.y2;
+  this.x2 = this.x1;
+  this.x1 = x;
+  this.y2 = this.y1;
+  this.y1 = y;
+  y;
+);
+
+function biquad_hp(freq, q) local(w0, alpha, cosw, a0) (
+  w0 = 2 * $pi * freq / srate;
+  cosw = cos(w0);
+  alpha = sin(w0) / (2 * q);
+  a0 = 1 + alpha;
+  this.b0 = ((1 + cosw) / 2) / a0;
+  this.b1 = -(1 + cosw) / a0;
+  this.b2 = ((1 + cosw) / 2) / a0;
+  this.a1 = (-2 * cosw) / a0;
+  this.a2 = (1 - alpha) / a0;
+);
+
+function biquad_lp(freq, q) local(w0, alpha, cosw, a0) (
+  w0 = 2 * $pi * freq / srate;
+  cosw = cos(w0);
+  alpha = sin(w0) / (2 * q);
+  a0 = 1 + alpha;
+  this.b0 = ((1 - cosw) / 2) / a0;
+  this.b1 = (1 - cosw) / a0;
+  this.b2 = ((1 - cosw) / 2) / a0;
+  this.a1 = (-2 * cosw) / a0;
+  this.a2 = (1 - alpha) / a0;
+);
+
+function biquad_peak(freq, q, db) local(A, w0, alpha, cosw, a0) (
+  A = 10 ^ (db / 40);
+  w0 = 2 * $pi * freq / srate;
+  cosw = cos(w0);
+  alpha = sin(w0) / (2 * q);
+  a0 = 1 + alpha / A;
+  this.b0 = (1 + alpha * A) / a0;
+  this.b1 = (-2 * cosw) / a0;
+  this.b2 = (1 - alpha * A) / a0;
+  this.a1 = (-2 * cosw) / a0;
+  this.a2 = (1 - alpha / A) / a0;
+);
+
+function biquad_lowshelf(freq, q, db) local(A, w0, alpha, cosw, sqA, a0) (
+  A = 10 ^ (db / 40);
+  w0 = 2 * $pi * freq / srate;
+  cosw = cos(w0);
+  alpha = sin(w0) / (2 * q);
+  sqA = 2 * sqrt(A) * alpha;
+  a0 = (A + 1) + (A - 1)*cosw + sqA;
+  this.b0 = (A * ((A + 1) - (A - 1)*cosw + sqA)) / a0;
+  this.b1 = (2 * A * ((A - 1) - (A + 1)*cosw)) / a0;
+  this.b2 = (A * ((A + 1) - (A - 1)*cosw - sqA)) / a0;
+  this.a1 = (-2 * ((A - 1) + (A + 1)*cosw)) / a0;
+  this.a2 = ((A + 1) + (A - 1)*cosw - sqA) / a0;
+);
+
+function biquad_highshelf(freq, q, db) local(A, w0, alpha, cosw, sqA, a0) (
+  A = 10 ^ (db / 40);
+  w0 = 2 * $pi * freq / srate;
+  cosw = cos(w0);
+  alpha = sin(w0) / (2 * q);
+  sqA = 2 * sqrt(A) * alpha;
+  a0 = (A + 1) - (A - 1)*cosw + sqA;
+  this.b0 = (A * ((A + 1) + (A - 1)*cosw + sqA)) / a0;
+  this.b1 = (-2 * A * ((A - 1) + (A + 1)*cosw)) / a0;
+  this.b2 = (A * ((A + 1) + (A - 1)*cosw - sqA)) / a0;
+  this.a1 = (2 * ((A - 1) - (A + 1)*cosw)) / a0;
+  this.a2 = ((A + 1) - (A - 1)*cosw - sqA) / a0;
+);
+
+// TransTube asymmetric triode-style waveshaper with bias shift
+function transtube_clip(x, drive, asym, hardness) local(y, pos, neg) (
+  x *= drive;
+  this.bias = this.bias * 0.995 + abs(x) * 0.005 * asym;
+  x -= this.bias;
+  
+  x >= 0 ? (
+    pos = x * (1.0 + asym * 0.4);
+    y = pos / pow(1.0 + pow(abs(pos), hardness), 1.0 / hardness);
+  ) : (
+    neg = x * (1.0 - asym * 0.25);
+    y = neg / pow(1.0 + pow(abs(neg), hardness * 1.15), 1.0 / (hardness * 1.15));
+  );
+  this.dc = this.dc * 0.999 + y * 0.001;
+  y - this.dc;
+);
+
+function update_dsp() (
+  channel = slider1;
+  clean_mode = slider2;
+  lead_mode = slider3;
+
+  channel == 0 ? (
+    pre_gain = 10 ^ ((slider4 * 1.8 - 6) / 20);
+    post_gain = (slider9 / 10) ^ 1.6 * 1.15;
+    
+    clean_mode == 0 ? (
+      in_hp.biquad_hp(70, 0.707);
+      voice_notch.biquad_peak(500, 0.9, -4.5);
+      voice_shelf.biquad_highshelf(3200, 0.707, 4.0);
+      clean_drive = 1.15;
+      asym_amt = 0.20;
+      clip_hardness = 1.4;
+    ) : clean_mode == 1 ? (
+      in_hp.biquad_hp(65, 0.707);
+      voice_notch.biquad_peak(550, 0.8, -1.0);
+      voice_shelf.biquad_highshelf(3500, 0.707, 1.5);
+      clean_drive = 1.1;
+      asym_amt = 0.15;
+      clip_hardness = 1.35;
+    ) : (
+      in_hp.biquad_hp(60, 0.707);
+      voice_notch.biquad_peak(420, 0.85, 2.5);
+      voice_shelf.biquad_highshelf(2400, 0.707, -4.5);
+      clean_drive = 1.25;
+      asym_amt = 0.25;
+      clip_hardness = 1.45;
+    );
+  ) : (
+    pre_gain = 10 ^ ((slider4 * 3.4 - 6) / 20);
+    post_gain = (slider9 / 10) ^ 1.8 * 0.75;
+    voice_shelf.biquad_highshelf(3000, 0.707, 0);
+    
+    lead_mode == 0 ? (
+      in_hp.biquad_hp(75, 0.707);
+      inter_hp.biquad_hp(110, 0.707);
+      inter_lp.biquad_lp(4200, 0.707);
+      voice_notch.biquad_peak(650, 1.0, 2.0);
+      stage1_drive = 1.6;
+      stage2_drive = 2.2;
+      stage3_drive = 1.8;
+      clip_hardness = 1.6;
+      asym_amt = 0.45;
+    ) : lead_mode == 1 ? (
+      in_hp.biquad_hp(115, 0.707);
+      inter_hp.biquad_hp(165, 0.75);
+      inter_lp.biquad_lp(5200, 0.707);
+      voice_notch.biquad_peak(750, 1.1, -1.5);
+      stage1_drive = 2.4;
+      stage2_drive = 3.5;
+      stage3_drive = 2.8;
+      clip_hardness = 2.1;
+      asym_amt = 0.55;
+    ) : (
+      in_hp.biquad_hp(145, 0.8);
+      inter_hp.biquad_hp(210, 0.8);
+      inter_lp.biquad_lp(6000, 0.707);
+      voice_notch.biquad_peak(720, 1.35, -7.5);
+      stage1_drive = 3.2;
+      stage2_drive = 4.6;
+      stage3_drive = 3.8;
+      clip_hardness = 2.5;
+      asym_amt = 0.65;
+    );
+  );
+
+  low_db = (slider5 - 5.0) * 2.4;
+  mid_db = (slider6 - 5.0) * 2.6;
+  high_db = (slider7 - 5.0) * 2.6;
+
+  eq_low.biquad_lowshelf(110, 0.75, low_db);
+  eq_mid.biquad_peak(680, 1.1, mid_db);
+  eq_high.biquad_highshelf(2600, 0.75, high_db);
+
+  tdyn_ceiling = 0.22 + (slider8 / 10) * 0.78;
+);
+
+// Initialize filter instances
+in_hp.biquad_init();
+inter_lp.biquad_init();
+inter_hp.biquad_init();
+voice_notch.biquad_init();
+voice_shelf.biquad_init();
+eq_low.biquad_init();
+eq_mid.biquad_init();
+eq_high.biquad_init();
+cab_hp.biquad_init();
+cab_lp.biquad_init();
+cab_res.biquad_init();
+cab_fizz.biquad_init();
+
+cab_hp.biquad_hp(85, 0.85);
+cab_res.biquad_peak(115, 1.8, 3.5);
+cab_fizz.biquad_peak(3600, 1.2, -4.5);
+cab_lp.biquad_lp(4800, 0.9);
+
+active_knob = -1;
+last_click_time = 0;
+update_dsp();
+
+@slider
+update_dsp();
+
+@sample
+in = (spl0 + spl1) * 0.5;
+s = in_hp.biquad_process(in) * pre_gain;
+
+channel == 0 ? (
+  s = c1.transtube_clip(s, clean_drive, asym_amt, clip_hardness);
+  s = voice_notch.biquad_process(s);
+  s = voice_shelf.biquad_process(s);
+) : (
+  s = s1.transtube_clip(s, stage1_drive, asym_amt, clip_hardness);
+  s = inter_hp.biquad_process(s);
+  
+  s = s2.transtube_clip(s, stage2_drive, asym_amt * 0.9, clip_hardness);
+  s = inter_lp.biquad_process(s);
+  
+  s = s3.transtube_clip(s, stage3_drive, asym_amt * 0.8, clip_hardness * 1.1);
+  s = voice_notch.biquad_process(s);
+);
+
+s = eq_low.biquad_process(s);
+s = eq_mid.biquad_process(s);
+s = eq_high.biquad_process(s);
+
+s = tdyn_ceiling * tanh(s / tdyn_ceiling);
+
+slider10 == 1 ? (
+  s = cab_hp.biquad_process(s);
+  s = cab_res.biquad_process(s);
+  s = cab_fizz.biquad_process(s);
+  s = cab_lp.biquad_process(s);
+);
+
+out = s * post_gain;
+spl0 = out;
+spl1 = out;
+
+@gfx 820 270
+// Responsive scaling based on window size
+scale = min(gfx_w / 820, gfx_h / 270);
+scale = max(scale, 0.6);
+
+function sx(v) ( v * scale; );
+function sy(v) ( v * scale; );
+
+// Helper to draw Peavey-style rotary knob with ticks and value readout
+function draw_knob(id, cx, cy, r, val, label) local(ang, i, tick_ang, tx1, ty1, tx2, ty2, px, py, str, sw, sh, is_hover) (
+  cx = sx(cx); cy = sy(cy); r = sx(r);
+  
+  // Mouse interaction check
+  is_hover = (sqrt((mouse_x - cx)^2 + (mouse_y - cy)^2) <= r * 1.25);
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && is_hover ? (
+    (time_precise() - last_click_time < 0.3) && (last_clicked_id == id) ? (
+      // Double click resets to 5.0
+      slider(id) = 5.0;
+      slider_automate(slider(id));
+      update_dsp();
+    ) : (
+      active_knob = id;
+      drag_start_y = mouse_y;
+      drag_start_val = val;
+    );
+    last_click_time = time_precise();
+    last_clicked_id = id;
+  );
+
+  // Dial tick marks (0 to 10)
+  i = 0;
+  loop(11,
+    tick_ang = (-135 + i * 27) * $pi / 180;
+    tx1 = cx + sin(tick_ang) * (r + sx(4));
+    ty1 = cy - cos(tick_ang) * (r + sx(4));
+    tx2 = cx + sin(tick_ang) * (r + sx(9));
+    ty2 = cy - cos(tick_ang) * (r + sx(9));
+    i == 0 || i == 5 || i == 10 ? gfx_set(0.85, 0.12, 0.15, 1) : gfx_set(0.65, 0.67, 0.70, 0.85);
+    gfx_line(tx1, ty1, tx2, ty2);
+    i += 1;
+  );
+
+  // Outer shadow & dark skirt
+  gfx_set(0.05, 0.05, 0.06, 0.8);
+  gfx_circle(cx + sx(2), cy + sy(3), r, 1, 1);
+  gfx_set(0.12, 0.12, 0.14, 1);
+  gfx_circle(cx, cy, r, 1, 1);
+
+  // Brushed metallic silver cap
+  gfx_set(0.72, 0.74, 0.77, 1);
+  gfx_circle(cx, cy, r * 0.76, 1, 1);
+  gfx_set(0.86, 0.88, 0.90, 1);
+  gfx_circle(cx - sx(1), cy - sy(1), r * 0.70, 1, 1);
+
+  // Red pointer line
+  ang = (-135 + (val / 10) * 270) * $pi / 180;
+  px = cx + sin(ang) * (r * 0.88);
+  py = cy - cos(ang) * (r * 0.88);
+  gfx_set(0.85, 0.08, 0.10, 1);
+  gfx_line(cx, cy, px, py);
+  gfx_line(cx + 1, cy, px + 1, py);
+  gfx_line(cx, cy + 1, px, py + 1);
+
+  // Label above knob
+  gfx_setfont(1, "Arial", sx(12), 'b');
+  gfx_set(0.92, 0.93, 0.95, 1);
+  gfx_measurestr(label, sw, sh);
+  gfx_x = cx - sw * 0.5;
+  gfx_y = cy - r - sy(26);
+  gfx_drawstr(label);
+
+  // Numeric value below knob
+  gfx_setfont(1, "Arial", sx(11), 0);
+  gfx_set(0.75, 0.78, 0.82, 1);
+  sprintf(str, "%.1f", val);
+  gfx_measurestr(str, sw, sh);
+  gfx_x = cx - sw * 0.5;
+  gfx_y = cy + r + sy(11);
+  gfx_drawstr(str);
+);
+
+// Helper for 3-way vertical rocker/slide switch
+function draw_3way_switch(id, x, y, w, h, val, title, opt0, opt1, opt2, is_active_chan) local(mx, my, mw, mh, sw, sh, slot_y) (
+  mx = sx(x); my = sy(y); mw = sx(w); mh = sy(h);
+
+  // Mouse click to cycle 0 -> 1 -> 2
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && (mouse_x >= mx - sx(10)) && (mouse_x <= mx + mw + sx(45)) && (mouse_y >= my - sy(18)) && (mouse_y <= my + mh + sy(8)) ? (
+    slider(id) = (val + 1) % 3;
+    slider_automate(slider(id));
+    update_dsp();
+  );
+
+  // Title
+  gfx_setfont(1, "Arial", sx(11), 'b');
+  is_active_chan ? gfx_set(0.95, 0.95, 0.95, 1) : gfx_set(0.55, 0.57, 0.60, 1);
+  gfx_measurestr(title, sw, sh);
+  gfx_x = mx + mw * 0.5 - sw * 0.5 + sx(12);
+  gfx_y = my - sy(18);
+  gfx_drawstr(title);
+
+  // Switch housing
+  gfx_set(0.08, 0.08, 0.09, 1);
+  gfx_rect(mx, my, mw, mh);
+  gfx_set(0.45, 0.47, 0.50, 1);
+  gfx_rect(mx, my, mw, mh, 0);
+
+  // Switch bat/slider position
+  slot_y = my + sy(3) + val * ((mh - sy(6)) / 3);
+  gfx_set(0.85, 0.10, 0.12, 1);
+  gfx_rect(mx + sx(2), slot_y, mw - sx(4), (mh - sy(6)) / 3);
+
+  // Option labels to the right
+  gfx_setfont(1, "Arial", sx(10), 'b');
+  val == 0 ? gfx_set(1, 0.25, 0.25, 1) : gfx_set(0.65, 0.67, 0.70, 1);
+  gfx_x = mx + mw + sx(6); gfx_y = my + sy(1); gfx_drawstr(opt0);
+
+  val == 1 ? gfx_set(1, 0.25, 0.25, 1) : gfx_set(0.65, 0.67, 0.70, 1);
+  gfx_x = mx + mw + sx(6); gfx_y = my + mh * 0.36; gfx_drawstr(opt1);
+
+  val == 2 ? gfx_set(1, 0.25, 0.25, 1) : gfx_set(0.65, 0.67, 0.70, 1);
+  gfx_x = mx + mw + sx(6); gfx_y = my + mh * 0.72; gfx_drawstr(opt2);
+);
+
+// Helper for 2-way toggle button
+function draw_2way_switch(id, x, y, w, h, val, title, opt0, opt1) local(mx, my, mw, mh, sw, sh) (
+  mx = sx(x); my = sy(y); mw = sx(w); mh = sy(h);
+
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && (mouse_x >= mx) && (mouse_x <= mx + mw) && (mouse_y >= my - sy(18)) && (mouse_y <= my + mh) ? (
+    slider(id) = 1 - val;
+    slider_automate(slider(id));
+    update_dsp();
+  );
+
+  gfx_setfont(1, "Arial", sx(11), 'b');
+  gfx_set(0.92, 0.93, 0.95, 1);
+  gfx_measurestr(title, sw, sh);
+  gfx_x = mx + mw * 0.5 - sw * 0.5;
+  gfx_y = my - sy(18);
+  gfx_drawstr(title);
+
+  // Housing
+  gfx_set(0.10, 0.10, 0.12, 1);
+  gfx_rect(mx, my, mw, mh);
+  gfx_set(0.55, 0.58, 0.62, 1);
+  gfx_rect(mx, my, mw, mh, 0);
+
+  // Active half highlight
+  val == 0 ? (
+    gfx_set(0.15, 0.65, 0.25, 1);
+    gfx_rect(mx + sx(2), my + sy(2), mw * 0.5 - sx(3), mh - sy(4));
+  ) : (
+    gfx_set(0.82, 0.10, 0.12, 1);
+    gfx_rect(mx + mw * 0.5 + sx(1), my + sy(2), mw * 0.5 - sx(3), mh - sy(4));
+  );
+
+  gfx_setfont(1, "Arial", sx(10), 'b');
+  gfx_set(0.98, 0.98, 0.98, 1);
+  gfx_measurestr(opt0, sw, sh);
+  gfx_x = mx + mw * 0.25 - sw * 0.5; gfx_y = my + mh * 0.5 - sh * 0.5; gfx_drawstr(opt0);
+
+  gfx_measurestr(opt1, sw, sh);
+  gfx_x = mx + mw * 0.75 - sw * 0.5; gfx_y = my + mh * 0.5 - sh * 0.5; gfx_drawstr(opt1);
+);
+
+// Handle knob dragging
+active_knob >= 0 ? (
+  (mouse_cap & 1) ? (
+    sens = (mouse_cap & 8) ? 0.015 : 0.065; // Hold Shift for fine control
+    new_val = drag_start_val + (drag_start_y - mouse_y) * sens;
+    new_val = max(0, min(10, new_val));
+    slider(active_knob) = floor(new_val * 10 + 0.5) / 10;
+    slider_automate(slider(active_knob));
+    update_dsp();
+  ) : (
+    active_knob = -1;
+  );
+);
+
+// ================= BACKGROUND & RED STRIPE CHASSIS =================
+// Outer dark tolex cabinet frame
+gfx_set(0.06, 0.06, 0.07, 1);
+gfx_rect(0, 0, gfx_w, gfx_h);
+
+// Brushed charcoal faceplate
+gfx_set(0.15, 0.16, 0.18, 1);
+gfx_rect(sx(12), sy(12), sx(796), sy(246));
+
+// Metallic silver border trim
+gfx_set(0.68, 0.70, 0.73, 1);
+gfx_rect(sx(12), sy(12), sx(796), sy(246), 0);
+gfx_rect(sx(14), sy(14), sx(792), sy(242), 0);
+
+// Corner chassis screws
+gfx_set(0.45, 0.47, 0.50, 1);
+gfx_circle(sx(24), sy(24), sx(4), 1);
+gfx_circle(sx(796), sy(24), sx(4), 1);
+gfx_circle(sx(24), sy(246), sx(4), 1);
+gfx_circle(sx(796), sy(246), sx(4), 1);
+
+// ICONIC PEAVEY RED STRIPE ACROSS LOWER FACEPLATE
+gfx_set(0.80, 0.07, 0.09, 1);
+gfx_rect(sx(15), sy(218), sx(790), sy(14));
+gfx_set(0.95, 0.25, 0.25, 0.5);
+gfx_line(sx(15), sy(218), sx(805), sy(218));
+gfx_set(0.45, 0.02, 0.03, 1);
+gfx_line(sx(15), sy(232), sx(805), sy(232));
+
+// ================= HEADER / BRANDING =================
+// Pointed silver Peavey-style emblem badge
+gfx_set(0.82, 0.84, 0.87, 1);
+gfx_triangle(sx(35), sy(26), sx(175), sy(26), sx(162), sy(52));
+gfx_triangle(sx(35), sy(26), sx(48), sy(52), sx(162), sy(52));
+gfx_set(0.10, 0.10, 0.12, 1);
+gfx_setfont(1, "Impact", sx(20), 'b');
+gfx_x = sx(64); gfx_y = sy(28);
+gfx_drawstr("PV-ISH");
+
+// Model Title & TransTube Badge
+gfx_setfont(1, "Arial", sx(18), 'b');
+gfx_set(0.95, 0.96, 0.98, 1);
+gfx_x = sx(195); gfx_y = sy(28);
+gfx_drawstr("ROBIN 112");
+
+gfx_setfont(1, "Arial", sx(12), 'i');
+gfx_set(0.90, 0.15, 0.18, 1);
+gfx_x = sx(308); gfx_y = sy(33);
+gfx_drawstr("TRANS SERIES");
+
+// Status LEDs (Clean = Green, Lead = Red)
+gfx_setfont(1, "Arial", sx(10), 'b');
+gfx_set(0.80, 0.82, 0.85, 1);
+gfx_x = sx(475); gfx_y = sy(34); gfx_drawstr("CLEAN");
+slider1 == 0 ? gfx_set(0.15, 0.95, 0.30, 1) : gfx_set(0.10, 0.25, 0.12, 1);
+gfx_circle(sx(520), sy(39), sx(5), 1);
+
+gfx_set(0.80, 0.82, 0.85, 1);
+gfx_x = sx(545); gfx_y = sy(34); gfx_drawstr("LEAD");
+slider1 == 1 ? gfx_set(0.98, 0.15, 0.15, 1) : gfx_set(0.28, 0.08, 0.08, 1);
+gfx_circle(sx(583), sy(39), sx(5), 1);
+
+// Section divider line under header
+gfx_set(0.45, 0.47, 0.50, 0.6);
+gfx_line(sx(25), sy(62), sx(795), sy(62));
+
+// ================= CONTROLS LAYOUT =================
+// 1. Channel Select Toggle
+draw_2way_switch(1, 35, 95, 92, 30, slider1, "CHANNEL", "CLEAN", "LEAD");
+
+// 2. Clean & Lead 3-Way Voicing Switches
+draw_3way_switch(2, 152, 92, 18, 56, slider2, "CLEAN VOICE", "VINTAGE", "CLASSIC", "WARM", slider1 == 0);
+draw_3way_switch(3, 245, 92, 18, 56, slider3, "LEAD VOICE", "VINTAGE", "HI-GAIN", "MODERN", slider1 == 1);
+
+// Vertical divider between switches and knobs
+gfx_set(0.45, 0.47, 0.50, 0.5);
+gfx_line(sx(335), sy(72), sx(335), sy(205));
+
+// 3. Rotary Knobs
+draw_knob(4, 385, 138, 25, slider4, "PRE-GAIN");
+draw_knob(5, 465, 138, 25, slider5, "LOW");
+draw_knob(6, 540, 138, 25, slider6, "MID");
+draw_knob(7, 615, 138, 25, slider7, "HIGH");
+draw_knob(8, 695, 138, 25, slider8, "T-DYNAMICS");
+draw_knob(9, 770, 138, 25, slider9, "POST-GAIN");
+
+// 4. Built-in 1x12 Sheffield Cab Sim Toggle (Bottom Left)
+draw_2way_switch(10, 35, 168, 92, 26, slider10, "1x12 CAB SIM", "BYPASS", "ACTIVE");
+
+// Footer text below Red Stripe
+gfx_setfont(1, "Arial", sx(9), 'b');
+gfx_set(0.75, 0.77, 0.80, 1);
+gfx_x = sx(28); gfx_y = sy(240);
+gfx_drawstr("SOLID STATE TRANS EMULATION  |  DOUBLE-CLICK KNOB TO RESET  |  SHIFT+DRAG FOR FINE TUNE");
+
+last_mouse_cap = mouse_cap;

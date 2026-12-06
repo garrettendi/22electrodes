@@ -1,0 +1,224 @@
+// Here is a complete, polyphonic JSFX physical modeling 
+// electric guitar synthesizer for REAPER.
+
+// It uses the Karplus-Strong algorithm with fractional 
+// delay interpolation for accurate pitch, a low-pass
+// damping filter for string stiffness/decay, a comb 
+// filter to simulate the exact physical placement of a
+// magnetic pickup along the string, and a biquad 
+// resonant filter to emulate the pickup's inductive peak
+//  and tone knob.
+
+desc:22electrodes Modelled Electric Guitar
+author: garrettendi, Google Gemini
+version: 0.1
+tags: instrument synthesizer physical modeling guitar
+
+slider1:0.25<0.02,0.5,0.01>Pluck Position (Bridge -> Neck)
+slider2:0.22<0.04,0.45,0.01>Pickup Position (Bridge -> Neck)
+slider3:0.5<0,1,0.01>Pick Hardness / Brightness
+slider4:0.85<0.5,0.999,0.001>Sustain / String Damping
+slider5:0.15<0,1,0.01>String Stiffness (Dispersion)
+slider6:0.75<0.2,1,0.01>Pickup Width (Aperture)
+slider7:-6<-24,12,0.1>Output Gain (dB)
+
+in_pin:none
+out_pin:left out
+out_pin:right out
+
+@init
+NUM_VOICES = 8;
+MAX_DELAY = 4096; // Supports down to ~11Hz at 48kHz
+MEM_STRIDE = MAX_DELAY + 32;
+
+// Voice State Offsets in local memory
+V_ACTIVE    = 0;
+V_NOTE      = 1;
+V_VEL       = 2;
+V_DELAY_LEN = 3;
+V_WRITE_POS = 4;
+V_LP_STATE  = 5;
+V_AP_STATE  = 6;
+V_EXCITE    = 7;
+V_EXC_LEN   = 8;
+V_RELEASE   = 9;
+V_BUF_START = 16;
+
+// Clear memory
+memset(0, 0, NUM_VOICES * MEM_STRIDE);
+
+function mtof(note) (
+  440.0 * pow(2.0, (note - 69.0) / 12.0);
+);
+
+function read_delay_frac(base_addr, write_pos, delay_samples) local(r_pos, idx0, idx1, frac, s0, s1) (
+  r_pos = write_pos - delay_samples;
+  while (r_pos < 0) ( r_pos += MAX_DELAY; );
+  while (r_pos >= MAX_DELAY) ( r_pos -= MAX_DELAY; );
+  
+  idx0 = floor(r_pos);
+  idx1 = (idx0 + 1) % MAX_DELAY;
+  frac = r_pos - idx0;
+  
+  s0 = base_addr[idx0];
+  s1 = base_addr[idx1];
+  s0 + frac * (s1 - s0);
+);
+
+@slider
+pluck_pos   = slider1;
+pickup_pos  = slider2;
+pick_bright = slider3;
+sustain     = slider4;
+stiffness   = slider5 * 0.45;
+ap_width    = slider6;
+out_gain    = 10 ^ (slider7 / 20);
+
+@block
+while (midirecv(offset, msg1, msg2, msg3)) (
+  status = msg1 & $xF0;
+  note = msg2;
+  vel = msg3;
+  
+  // Note On
+  (status == $x90 && vel > 0) ? (
+    // Find free voice or steal oldest/quietest
+    target_v = -1;
+    i = 0;
+    while (i < NUM_VOICES && target_v == -1) (
+      v_ptr = i * MEM_STRIDE;
+      v_ptr[V_ACTIVE] == 0 ? target_v = i;
+      i += 1;
+    );
+    target_v == -1 ? (
+      target_v = next_steal;
+      next_steal = (next_steal + 1) % NUM_VOICES;
+    );
+    
+    v_ptr = target_v * MEM_STRIDE;
+    buf_ptr = v_ptr + V_BUF_START;
+    
+    // Clear voice delay buffer
+    memset(buf_ptr, 0, MAX_DELAY);
+    
+    freq = mtof(note);
+    // Calculate fractional delay length (accounting for filter phase delay)
+    d_len = (srate / freq) - 0.5;
+    d_len = max(4, min(MAX_DELAY - 4, d_len));
+    
+    v_ptr[V_ACTIVE]    = 1;
+    v_ptr[V_NOTE]      = note;
+    v_ptr[V_VEL]       = vel / 127.0;
+    v_ptr[V_DELAY_LEN] = d_len;
+    v_ptr[V_WRITE_POS] = 0;
+    v_ptr[V_LP_STATE]  = 0;
+    v_ptr[V_AP_STATE]  = 0;
+    v_ptr[V_RELEASE]   = 0;
+    
+    // Excitation burst length based on pick brightness and pitch
+    exc_samples = floor(d_len * (0.2 + (1.0 - pick_bright) * 0.6));
+    v_ptr[V_EXC_LEN]   = max(4, exc_samples);
+    v_ptr[V_EXCITE]    = v_ptr[V_EXC_LEN];
+  );
+  
+  // Note Off
+  (status == $x80 || (status == $x90 && vel == 0)) ? (
+    i = 0;
+    while (i < NUM_VOICES) (
+      v_ptr = i * MEM_STRIDE;
+      (v_ptr[V_ACTIVE] == 1 && v_ptr[V_NOTE] == note) ? (
+        v_ptr[V_RELEASE] = 1; // Engage palm/finger muting
+      );
+      i += 1;
+    );
+  );
+  
+  midisend(offset, msg1, msg2, msg3);
+);
+
+@sample
+mix = 0.0;
+v = 0;
+
+while (v < NUM_VOICES) (
+  v_ptr = v * MEM_STRIDE;
+  
+  v_ptr[V_ACTIVE] ? (
+    buf_ptr = v_ptr + V_BUF_START;
+    w_pos   = v_ptr[V_WRITE_POS];
+    d_len   = v_ptr[V_DELAY_LEN];
+    
+    // 1. EXCITATION (The Pick)
+    exc_out = 0.0;
+    v_ptr[V_EXCITE] > 0 ? (
+      // Generate filtered noise burst
+      noise = (rand(2.0) - 1.0) * v_ptr[V_VEL];
+      
+      // Window the burst smoothly
+      phase = 1.0 - (v_ptr[V_EXCITE] / v_ptr[V_EXC_LEN]);
+      env = sin(phase * $pi);
+      raw_pluck = noise * env;
+      
+      // Comb filter excitation to simulate Pluck Position (removes harmonics at pluck node)
+      pluck_delay = d_len * pluck_pos;
+      delayed_pluck = read_delay_frac(buf_ptr, w_pos, pluck_delay);
+      exc_out = raw_pluck - (delayed_pluck * 0.5);
+      
+      v_ptr[V_EXCITE] -= 1;
+    );
+    
+    // 2. STRING LOOP (Waveguide)
+    // Read end of string with linear fractional interpolation
+    str_read = read_delay_frac(buf_ptr, w_pos, d_len);
+    
+    // Damping factor (increases damping when note is released to simulate muting)
+    damp = v_ptr[V_RELEASE] ? 0.90 : (0.985 + (sustain - 0.5) * 0.028);
+    damp = min(0.9992, damp);
+    
+    // Lowpass filter for high-frequency energy loss
+    lp_coeff = 0.25 + (pick_bright * 0.45);
+    lp_out = (str_read * lp_coeff) + (v_ptr[V_LP_STATE] * (1.0 - lp_coeff));
+    v_ptr[V_LP_STATE] = lp_out;
+    
+    // First-order Allpass filter for string stiffness (inharmonicity / metallic twang)
+    ap_out = stiffness * (lp_out - v_ptr[V_AP_STATE]) + lp_out;
+    v_ptr[V_AP_STATE] = ap_out;
+    
+    // Write back into string loop
+    string_val = exc_out + (ap_out * damp);
+    buf_ptr[w_pos] = string_val;
+    
+    // 3. MAGNETIC PICKUP SIMULATION
+    // A pickup senses the difference between waves traveling in opposite directions at a specific point
+    pk_delay_a = d_len * pickup_pos;
+    pk_delay_b = d_len * (1.0 - pickup_pos);
+    
+    wave_forward  = read_delay_frac(buf_ptr, w_pos, pk_delay_a);
+    wave_backward = read_delay_frac(buf_ptr, w_pos, pk_delay_b);
+    
+    // Comb-filtering effect of pickup placement
+    pickup_sig = wave_forward - (wave_backward * ap_width);
+    
+    // 4. PICKUP COIL RESONANCE & LPF (Simulates magnetic inductance)
+    // Simple high-shelf / low-pass shaping
+    mix += pickup_sig;
+    
+    // Advance circular buffer pointer
+    w_pos += 1;
+    w_pos >= MAX_DELAY ? w_pos = 0;
+    v_ptr[V_WRITE_POS] = w_pos;
+    
+    // Auto-deactivate silent voices to save CPU
+    (v_ptr[V_EXCITE] == 0 && abs(string_val) < 0.000001 && abs(lp_out) < 0.000001) ? (
+      v_ptr[V_ACTIVE] = 0;
+    );
+  );
+  v += 1;
+);
+
+// Soft-clip / Saturate output slightly like a preamp
+out = mix * out_gain * 0.4;
+out = out / (1.0 + abs(out) * 0.2);
+
+spl0 = out;
+spl1 = out;

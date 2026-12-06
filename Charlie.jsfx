@@ -1,0 +1,725 @@
+desc:22electrodes Charlie Amp (Gain Channel)
+author: garrettendi, Google Gemini
+version:1.0
+tags:guitar amp
+
+slider1:5.5<0,10,0.1>-Gain (ECC83 Cascaded)
+slider2:1<0,1,1{Vintage (Tube Only),High Gain (JFET Boost)}>-Channel Mode
+slider3:6.0<0,10,0.1>-Gain Boost (JFET Pre-Tube)
+slider4:5.5<0,10,0.1>-Bass
+slider5:5.0<0,10,0.1>-Mid
+slider6:6.0<0,10,0.1>-Treble
+slider7:5.0<0,10,0.1>-Presence
+slider8:5.0<0,10,0.1>-Master (Power Amp Sag)
+slider9:-6.0<-24,12,0.1>-Output Level (dB)
+slider10:1<0,1,1{Off (External IR),On (1x12 Silverback)}>-Cab Sim (Celestion Silverback)
+
+@init
+// Helper functions for Biquad filters
+function biquad_init() (
+  this.x1 = this.x2 = this.y1 = this.y2 = 0;
+);
+
+function biquad_proc(x) local(y) (
+  y = this.b0*x + this.b1*this.x1 + this.b2*this.x2 - this.a1*this.y1 - this.a2*this.y2;
+  this.x2 = this.x1; this.x1 = x;
+  this.y2 = this.y1; this.y1 = y;
+  y;
+);
+
+function set_lowshelf(freq, q, db) local(A, w0, cosw, sinw, alpha, a0) (
+  A = 10^(db/40);
+  w0 = 2*$pi*freq/srate;
+  cosw = cos(w0); sinw = sin(w0);
+  alpha = sinw/(2*q);
+  a0 = (A+1) + (A-1)*cosw + 2*sqrt(A)*alpha;
+  this.b0 = (A*((A+1) - (A-1)*cosw + 2*sqrt(A)*alpha))/a0;
+  this.b1 = (2*A*((A-1) - (A+1)*cosw))/a0;
+  this.b2 = (A*((A+1) - (A-1)*cosw - 2*sqrt(A)*alpha))/a0;
+  this.a1 = (-2*((A-1) + (A+1)*cosw))/a0;
+  this.a2 = ((A+1) + (A-1)*cosw - 2*sqrt(A)*alpha)/a0;
+);
+
+function set_highshelf(freq, q, db) local(A, w0, cosw, sinw, alpha, a0) (
+  A = 10^(db/40);
+  w0 = 2*$pi*freq/srate;
+  cosw = cos(w0); sinw = sin(w0);
+  alpha = sinw/(2*q);
+  a0 = (A+1) - (A-1)*cosw + 2*sqrt(A)*alpha;
+  this.b0 = (A*((A+1) + (A-1)*cosw + 2*sqrt(A)*alpha))/a0;
+  this.b1 = (-2*A*((A-1) + (A+1)*cosw))/a0;
+  this.b2 = (A*((A+1) + (A-1)*cosw - 2*sqrt(A)*alpha))/a0;
+  this.a1 = (2*((A-1) - (A+1)*cosw))/a0;
+  this.a2 = ((A+1) - (A-1)*cosw - 2*sqrt(A)*alpha)/a0;
+);
+
+function set_peaking(freq, q, db) local(A, w0, cosw, sinw, alpha, a0) (
+  A = 10^(db/40);
+  w0 = 2*$pi*freq/srate;
+  cosw = cos(w0); sinw = sin(w0);
+  alpha = sinw/(2*q);
+  a0 = 1 + alpha/A;
+  this.b0 = (1 + alpha*A)/a0;
+  this.b1 = (-2*cosw)/a0;
+  this.b2 = (1 - alpha*A)/a0;
+  this.a1 = (-2*cosw)/a0;
+  this.a2 = (1 - alpha/A)/a0;
+);
+
+function set_lpf(freq, q) local(w0, cosw, sinw, alpha, a0) (
+  w0 = 2*$pi*freq/srate;
+  cosw = cos(w0); sinw = sin(w0);
+  alpha = sinw/(2*q);
+  a0 = 1 + alpha;
+  this.b0 = ((1 - cosw)/2)/a0;
+  this.b1 = (1 - cosw)/a0;
+  this.b2 = ((1 - cosw)/2)/a0;
+  this.a1 = (-2*cosw)/a0;
+  this.a2 = (1 - alpha)/a0;
+);
+
+function set_hpf(freq, q) local(w0, cosw, sinw, alpha, a0) (
+  w0 = 2*$pi*freq/srate;
+  cosw = cos(w0); sinw = sin(w0);
+  alpha = sinw/(2*q);
+  a0 = 1 + alpha;
+  this.b0 = ((1 + cosw)/2)/a0;
+  this.b1 = -(1 + cosw)/a0;
+  this.b2 = ((1 + cosw)/2)/a0;
+  this.a1 = (-2*cosw)/a0;
+  this.a2 = (1 - alpha)/a0;
+);
+
+// Coupled 3rd-order passive British TMB Tone Stack (bilinear transform)
+function tonestack_init() (
+  this.x1 = this.x2 = this.x3 = 0;
+  this.y1 = this.y2 = this.y3 = 0;
+);
+
+function tonestack_proc(x) local(y) (
+  y = this.b0*x + this.b1*this.x1 + this.b2*this.x2 + this.b3*this.x3
+    - this.a1*this.y1 - this.a2*this.y2 - this.a3*this.y3;
+  this.x3 = this.x2; this.x2 = this.x1; this.x1 = x;
+  this.y3 = this.y2; this.y2 = this.y1; this.y1 = y;
+  y;
+);
+
+function tonestack_set(bass_norm, mid_norm, treb_norm)
+local(R1, R2, R3, R4, C1, C2, C3, Rb, Rm, t, b1, b2, b3, a1, a2, a3, K, K2, K3, A0, makeup) (
+  R1 = 33000; R2 = 250000; R3 = 1000000; R4 = 25000;
+  C1 = 0.00000000047; C2 = 0.000000022; C3 = 0.000000022;
+  Rb = max(10, (bass_norm^2.4) * R3);
+  Rm = max(10, mid_norm * R4);
+  t  = treb_norm;
+
+  b1 = C1*(t*R2 + Rb + Rm) + C2*(Rb + Rm) + C3*Rm;
+  b2 = C1*C2*(t*R1*R2 + (R1 + R2)*(Rb + Rm))
+     + C1*C3*(t*R1*R2 + R1*Rb + (R1 + R2)*Rm + Rb*Rm)
+     + C2*C3*Rb*Rm;
+  b3 = C1*C2*C3*Rb*(t*R1*R2 + (R1 + R2)*Rm);
+
+  a1 = C1*(R2 + Rb + Rm) + C2*(R1 + Rb + Rm) + C3*(R1 + Rm);
+  a2 = C1*C2*(R1*R2 + (R1 + R2)*(Rb + Rm))
+     + C1*C3*(R1*R2 + R1*Rb + (R1 + R2)*Rm + Rb*Rm)
+     + C2*C3*Rb*(R1 + Rm);
+  a3 = C1*C2*C3*Rb*(R1*R2 + (R1 + R2)*Rm);
+
+  K = 2 * srate;
+  K2 = K * K;
+  K3 = K2 * K;
+  A0 = 1 + a1*K + a2*K2 + a3*K3;
+  makeup = 2.0; // +6 dB passive insertion-loss compensation
+
+  this.b0 = makeup * (b1*K + b2*K2 + b3*K3) / A0;
+  this.b1 = makeup * (b1*K - b2*K2 - 3*b3*K3) / A0;
+  this.b2 = makeup * (-b1*K - b2*K2 + 3*b3*K3) / A0;
+  this.b3 = makeup * (-b1*K + b2*K2 - b3*K3) / A0;
+
+  this.a1 = (3 + a1*K - a2*K2 - 3*a3*K3) / A0;
+  this.a2 = (3 - a1*K - a2*K2 + 3*a3*K3) / A0;
+  this.a3 = (1 - a1*K + a2*K2 - a3*K3) / A0;
+);
+
+// Non-linear waveshapers (ECC83 Triode & Dirty JFET Boost)
+function triode_clip(x, bias) local(y) (
+  x += bias;
+  y = x >= 0 ? (x / (1 + abs(x))) : (x / (1 + 0.65*abs(x)));
+  y - (bias / (1 + abs(bias)));
+);
+
+function dirty_jfet_boost(x, drive, dirt) local(u, rail, y, y0) (
+  // Dirty JFET boost stage feeding the ECC83 valves:
+  // Low boost stays open; higher boost lowers headroom rail and adds asymmetrical grit
+  u = x * drive + 0.14 * dirt;
+  rail = 1.60 - 0.90 * dirt;
+  y  = rail * (2/$pi) * atan(($pi/2) * (u / rail));
+  y0 = rail * (2/$pi) * atan(($pi/2) * ((0.14 * dirt) / rail));
+  y - y0;
+);
+
+// Initialize filters (L & R)
+in_hpfL.biquad_init(); in_hpfR.biquad_init();
+inter_hpfL.biquad_init(); inter_hpfR.biquad_init();
+inter_lpfL.biquad_init(); inter_lpfR.biquad_init();
+hg_pushL.biquad_init(); hg_pushR.biquad_init();
+hg_darkL.biquad_init(); hg_darkR.biquad_init();
+tsL.tonestack_init(); tsR.tonestack_init();
+pwr_resL.biquad_init(); pwr_resR.biquad_init();
+pwr_presL.biquad_init(); pwr_presR.biquad_init();
+aa_lpfL.biquad_init(); aa_lpfR.biquad_init();
+
+// 1x12 Celestion Silverback Cab Sim filters (L & R)
+cab_hpfL.biquad_init(); cab_hpfR.biquad_init();
+cab_resL.biquad_init(); cab_resR.biquad_init();
+cab_boxL.biquad_init(); cab_boxR.biquad_init();
+cab_midL.biquad_init(); cab_midR.biquad_init();
+cab_coneL.biquad_init(); cab_coneR.biquad_init();
+cab_fizzL.biquad_init(); cab_fizzR.biquad_init();
+cab_lp1L.biquad_init(); cab_lp1R.biquad_init();
+cab_lp2L.biquad_init(); cab_lp2R.biquad_init();
+
+dc_x1L = dc_y1L = dc_x1R = dc_y1R = 0;
+
+function update_dsp() (
+  gain_drive = 1.0 + ((slider1 / 10)^1.65) * 14.0;
+  is_highgain = slider2;
+  boost_norm = slider3 / 10;
+  boost_drive = 1.8 * (16.0^boost_norm);
+  boost_dirt = boost_norm^0.85;
+  stage2_drive = gain_drive * (is_highgain ? (1.05 + boost_norm * 1.45) : 0.72);
+  hg_out_trim = is_highgain ? (0.92 / (1.0 + 0.22 * boost_norm)) : 1.0;
+
+  pres_db = (slider7 - 5) * 2.2;
+  pwr_drive = 0.8 + (slider8 * 0.25);
+  out_gain = 10^(slider9 / 20);
+  use_cab = slider10;
+
+  // Update Filter Coefficients (tighten low-end and push mids in High Gain mode)
+  in_hpfL.set_hpf(is_highgain ? 125 : 85, 0.707);
+  in_hpfR.set_hpf(is_highgain ? 125 : 85, 0.707);
+  inter_hpfL.set_hpf(95, 0.707); inter_hpfR.set_hpf(95, 0.707);
+  inter_lpfL.set_lpf(4800, 0.707); inter_lpfR.set_lpf(4800, 0.707);
+
+  // Dirty boost pre-clipping mid push + subtle fizz control
+  hg_pushL.set_peaking(1150, 0.85, is_highgain ? (0.5 + boost_norm * 4.0) : 0);
+  hg_pushR.set_peaking(1150, 0.85, is_highgain ? (0.5 + boost_norm * 4.0) : 0);
+  hg_darkL.set_highshelf(3400, 0.707, is_highgain ? -1.5 : 0);
+  hg_darkR.set_highshelf(3400, 0.707, is_highgain ? -1.5 : 0);
+
+  // Coupled interactive passive 3-band tone stack
+  tsL.tonestack_set(slider4 / 10, slider5 / 10, slider6 / 10);
+  tsR.tonestack_set(slider4 / 10, slider5 / 10, slider6 / 10);
+
+  // Discrete power amp low-damping resonance + Presence
+  pwr_resL.set_peaking(95, 1.6, 2.5);
+  pwr_resR.set_peaking(95, 1.6, 2.5);
+
+  pwr_presL.set_highshelf(3800, 0.8, pres_db);
+  pwr_presR.set_highshelf(3800, 0.8, pres_db);
+
+  // Smooth top-end anti-aliasing / speaker-rolloff prep
+  aa_lpfL.set_lpf(7500, 0.8);
+  aa_lpfR.set_lpf(7500, 0.8);
+
+  // 1x12 Open/Semi-Open Cabinet + Celestion Silverback 12" Speaker Sim
+  cab_hpfL.set_hpf(78, 0.85);           cab_hpfR.set_hpf(78, 0.85);
+  cab_resL.set_peaking(105, 1.5, 3.2);  cab_resR.set_peaking(105, 1.5, 3.2);
+  cab_boxL.set_peaking(240, 1.2, -2.2); cab_boxR.set_peaking(240, 1.2, -2.2);
+  cab_midL.set_peaking(980, 0.95, 2.8); cab_midR.set_peaking(980, 0.95, 2.8);
+  cab_coneL.set_peaking(2450, 1.3, 2.2);cab_coneR.set_peaking(2450, 1.3, 2.2);
+  cab_fizzL.set_peaking(4200, 1.5, -4.5);cab_fizzR.set_peaking(4200, 1.5, -4.5);
+  cab_lp1L.set_lpf(4700, 0.78);         cab_lp1R.set_lpf(4700, 0.78);
+  cab_lp2L.set_lpf(5100, 0.85);         cab_lp2R.set_lpf(5100, 0.85);
+);
+
+active_knob = -1;
+last_click_time = 0;
+last_clicked_id = -1;
+update_dsp();
+
+@slider
+update_dsp();
+
+@sample
+// 1. Input coupling & tight bass shaping
+sL = in_hpfL.biquad_proc(spl0);
+sR = in_hpfR.biquad_proc(spl1);
+
+// 2. High Gain Mode: Dirty JFET Pre-Tube Boost (bypassed in Vintage mode)
+is_highgain ? (
+  sL = hg_pushL.biquad_proc(sL);
+  sL = hg_darkL.biquad_proc(dirty_jfet_boost(sL, boost_drive, boost_dirt));
+
+  sR = hg_pushR.biquad_proc(sR);
+  sR = hg_darkR.biquad_proc(dirty_jfet_boost(sR, boost_drive, boost_dirt));
+);
+
+// 3. Cascaded ECC83 (12AX7) Twin-Triode Preamp Stages
+sL = triode_clip(sL * gain_drive, 0.15);
+sL = inter_hpfL.biquad_proc(inter_lpfL.biquad_proc(sL));
+sL = triode_clip(sL * stage2_drive, -0.18) * hg_out_trim;
+
+sR = triode_clip(sR * gain_drive, 0.15);
+sR = inter_hpfR.biquad_proc(inter_lpfR.biquad_proc(sR));
+sR = triode_clip(sR * stage2_drive, -0.18) * hg_out_trim;
+
+// 4. Coupled Interactive Passive 3-Band Tone Stack
+sL = tsL.tonestack_proc(sL);
+sR = tsR.tonestack_proc(sR);
+
+// 5. Discrete Power Amp Stage (Low Damping Factor Resonance + Presence + Soft Clip)
+sL = pwr_resL.biquad_proc(sL);
+sL = pwr_presL.biquad_proc(sL);
+sL = (2/$pi) * atan(sL * pwr_drive);
+sL = aa_lpfL.biquad_proc(sL);
+
+sR = pwr_resR.biquad_proc(sR);
+sR = pwr_presR.biquad_proc(sR);
+sR = (2/$pi) * atan(sR * pwr_drive);
+sR = aa_lpfR.biquad_proc(sR);
+
+// 6. Simulated 1x12 Cabinet & Celestion Silverback 12" Speaker
+use_cab ? (
+  sL = cab_hpfL.biquad_proc(sL);
+  sL = cab_resL.biquad_proc(sL);
+  sL = cab_boxL.biquad_proc(sL);
+  sL = cab_midL.biquad_proc(sL);
+  sL = cab_coneL.biquad_proc(sL);
+  sL = cab_fizzL.biquad_proc(sL);
+  sL = cab_lp1L.biquad_proc(sL);
+  sL = cab_lp2L.biquad_proc(sL);
+  sL = (sL / (1 + 0.18 * abs(sL))) * 1.18;
+
+  sR = cab_hpfR.biquad_proc(sR);
+  sR = cab_resR.biquad_proc(sR);
+  sR = cab_boxR.biquad_proc(sR);
+  sR = cab_midR.biquad_proc(sR);
+  sR = cab_coneR.biquad_proc(sR);
+  sR = cab_fizzR.biquad_proc(sR);
+  sR = cab_lp1R.biquad_proc(sR);
+  sR = cab_lp2R.biquad_proc(sR);
+  sR = (sR / (1 + 0.18 * abs(sR))) * 1.18;
+);
+
+// 7. DC Blocker & Master Output Level
+dc_y1L = sL - dc_x1L + 0.995 * dc_y1L; dc_x1L = sL;
+dc_y1R = sR - dc_x1R + 0.995 * dc_y1R; dc_x1R = sR;
+
+spl0 = dc_y1L * out_gain;
+spl1 = dc_y1R * out_gain;
+
+@gfx 980 310
+// Responsive scaling
+scale = min(gfx_w / 980, gfx_h / 310);
+scale = max(scale, 0.55);
+
+function sx(v) ( v * scale; );
+function sy(v) ( v * scale; );
+
+// Draw Trace Elliot Tramp-style cream fluted teardrop pointer knob
+function draw_knob(id, cx, cy, r, val, min_v, max_v, def_v, label, is_dimmed, is_db)
+local(scx, scy, sr, norm, ang, i, tick_ang, tx1, ty1, tx2, ty2, tip_x, tip_y, sh1_x, sh1_y, sh2_x, sh2_y, str, sw, sh, is_hover, step_amt, nv, dim) (
+  scx = sx(cx); scy = sy(cy); sr = sx(r);
+  norm = (val - min_v) / (max_v - min_v);
+  norm = max(0, min(1, norm));
+  dim = is_dimmed ? 0.68 : 1.0;
+
+  // Mouse interaction (hover, click/double-click, wheel)
+  is_hover = (sqrt((mouse_x - scx)^2 + (mouse_y - scy)^2) <= sr * 1.45);
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && is_hover ? (
+    (time_precise() - last_click_time < 0.3) && (last_clicked_id == id) ? (
+      slider(id) = def_v;
+      slider_automate(slider(id));
+      update_dsp();
+      active_knob = -1;
+    ) : (
+      active_knob = id;
+      active_min = min_v;
+      active_max = max_v;
+      drag_start_y = mouse_y;
+      drag_start_val = val;
+    );
+    last_click_time = time_precise();
+    last_clicked_id = id;
+  );
+
+  is_hover && (mouse_wheel != 0) ? (
+    step_amt = (mouse_cap & 8) ? 0.1 : (is_db ? 1.0 : 0.5);
+    nv = val + (mouse_wheel > 0 ? step_amt : -step_amt);
+    nv = max(min_v, min(max_v, nv));
+    slider(id) = floor(nv * 10 + 0.5) / 10;
+    slider_automate(slider(id));
+    update_dsp();
+  );
+
+  // Subtle faceplate dial ticks around upper arc + Tramp hollow/filled bottom dots
+  i = 0;
+  loop(11,
+    tick_ang = (-135 + i * 27) * $pi / 180;
+    (i == 0) ? (
+      // Hollow min dot like Trace Tramp faceplate
+      gfx_set(0.86, 0.85, 0.80, 0.85);
+      gfx_circle(scx + sin(tick_ang) * (sr + sx(10)), scy - cos(tick_ang) * (sr + sx(10)), sx(2.5), 0, 1);
+    ) : (i == 10) ? (
+      // Solid max dot like Trace Tramp faceplate
+      gfx_set(0.90, 0.89, 0.84, 0.95);
+      gfx_circle(scx + sin(tick_ang) * (sr + sx(10)), scy - cos(tick_ang) * (sr + sx(10)), sx(2.5), 1, 1);
+    ) : (
+      tx1 = scx + sin(tick_ang) * (sr + sx(7));
+      ty1 = scy - cos(tick_ang) * (sr + sx(7));
+      tx2 = scx + sin(tick_ang) * (sr + sx(10));
+      ty2 = scy - cos(tick_ang) * (sr + sx(10));
+      gfx_set(0.76, 0.75, 0.70, i == 5 ? 0.85 : 0.45);
+      gfx_line(tx1, ty1, tx2, ty2);
+    );
+    i += 1;
+  );
+
+  ang = (-135 + norm * 270) * $pi / 180;
+
+  // Drop shadow on faceplate
+  gfx_set(0.03, 0.03, 0.03, 0.85);
+  gfx_circle(scx + sx(2), scy + sy(3.5), sr, 1, 1);
+
+  // Dark base rim
+  gfx_set(0.20, 0.17, 0.12, 1);
+  gfx_circle(scx, scy, sr, 1, 1);
+
+  // Fluted warm cream/gold-tan body
+  gfx_set(0.70 * dim, 0.61 * dim, 0.42 * dim, 1);
+  gfx_circle(scx, scy, sr * 0.94, 1, 1);
+
+  // Vertical/radial grip flutes around skirt
+  i = 0;
+  loop(14,
+    tick_ang = (i * (360 / 14)) * $pi / 180 + ang;
+    tx1 = scx + sin(tick_ang) * (sr * 0.72);
+    ty1 = scy - cos(tick_ang) * (sr * 0.72);
+    tx2 = scx + sin(tick_ang) * (sr * 0.95);
+    ty2 = scy - cos(tick_ang) * (sr * 0.95);
+    gfx_set(0.46 * dim, 0.39 * dim, 0.25 * dim, 0.85);
+    gfx_line(tx1, ty1, tx2, ty2);
+    i += 1;
+  );
+
+  // Inner cream top bevel
+  gfx_set(0.84 * dim, 0.77 * dim, 0.58 * dim, 1);
+  gfx_circle(scx, scy, sr * 0.76, 1, 1);
+
+  // Pointed teardrop pointer nose extending past rim
+  tip_x = scx + sin(ang) * (sr * 1.32);
+  tip_y = scy - cos(ang) * (sr * 1.32);
+  sh1_x = scx + sin(ang - 0.58) * (sr * 0.78);
+  sh1_y = scy - cos(ang - 0.58) * (sr * 0.78);
+  sh2_x = scx + sin(ang + 0.58) * (sr * 0.78);
+  sh2_y = scy - cos(ang + 0.58) * (sr * 0.78);
+
+  // Nose shadow
+  gfx_set(0.42 * dim, 0.35 * dim, 0.22 * dim, 0.9);
+  gfx_triangle(tip_x + sx(1), tip_y + sy(2), sh1_x + sx(1), sh1_y + sy(2), sh2_x + sx(1), sh2_y + sy(2));
+
+  // Main cream teardrop nose
+  gfx_set(0.90 * dim, 0.84 * dim, 0.65 * dim, 1);
+  gfx_triangle(tip_x, tip_y, sh1_x, sh1_y, sh2_x, sh2_y);
+
+  // Bright top ridge highlight on teardrop
+  gfx_set(0.96 * dim, 0.92 * dim, 0.77 * dim, 0.85);
+  gfx_triangle(
+    scx + sin(ang) * (sr * 1.18), scy - cos(ang) * (sr * 1.18),
+    scx + sin(ang - 0.32) * (sr * 0.62), scy - cos(ang - 0.32) * (sr * 0.62),
+    scx + sin(ang + 0.32) * (sr * 0.62), scy - cos(ang + 0.32) * (sr * 0.62)
+  );
+  gfx_circle(scx, scy, sr * 0.56, 1, 1);
+
+  // Crisp pointer center line
+  gfx_set(0.54 * dim, 0.46 * dim, 0.30 * dim, 0.9);
+  gfx_line(scx, scy, tip_x, tip_y);
+
+  // Crisp white/cream label below knob
+  gfx_setfont(1, "Arial", sx(10.5), 'b');
+  is_dimmed ? gfx_set(0.55, 0.54, 0.50, 1) : gfx_set(0.92, 0.91, 0.87, 1);
+  gfx_measurestr(label, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sr + sy(16);
+  gfx_drawstr(label);
+
+  // Muted cream value readout below label
+  gfx_setfont(1, "Arial", sx(9.5), 0);
+  is_dimmed ? gfx_set(0.45, 0.44, 0.40, 1) : gfx_set(0.84, 0.77, 0.58, 0.95);
+  is_db ? (
+    val >= 0 ? sprintf(str, "+%.1fdB", val) : sprintf(str, "%.1fdB", val);
+  ) : (
+    sprintf(str, "%.1f", val);
+  );
+  gfx_measurestr(str, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sr + sy(31);
+  gfx_drawstr(str);
+);
+
+// Draw small round cream push-button with glowing red LED above it (matching Tramp CH 2/3 & CH 3 buttons)
+function draw_round_button(id, cx, cy, led_y, val, label, status_text)
+local(scx, scy, sly, sr, sw, sh, is_hover) (
+  scx = sx(cx); scy = sy(cy); sly = sy(led_y); sr = sx(7);
+
+  is_hover = (sqrt((mouse_x - scx)^2 + (mouse_y - scy)^2) <= sr * 2.1);
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && is_hover ? (
+    slider(id) = 1 - val;
+    slider_automate(slider(id));
+    update_dsp();
+  );
+
+  // Red indicator LED above button
+  val == 1 ? (
+    gfx_set(0.95, 0.14, 0.08, 0.35);
+    gfx_circle(scx, sly, sx(6.5), 1, 1);
+    gfx_set(1.0, 0.20, 0.12, 1);
+    gfx_circle(scx, sly, sx(3.5), 1, 1);
+    gfx_set(1.0, 0.75, 0.65, 0.9);
+    gfx_circle(scx - sx(0.8), sly - sy(0.8), sx(1.3), 1, 1);
+  ) : (
+    gfx_set(0.24, 0.06, 0.05, 1);
+    gfx_circle(scx, sly, sx(3.5), 1, 1);
+    gfx_set(0.40, 0.12, 0.10, 0.7);
+    gfx_circle(scx, sly, sx(3.5), 0, 1);
+  );
+
+  // Button bezel shadow
+  gfx_set(0.04, 0.04, 0.04, 1);
+  gfx_circle(scx, scy, sr + sx(2), 1, 1);
+
+  // Cream round button cap
+  gfx_set(0.76, 0.72, 0.62, 1);
+  gfx_circle(scx, scy, sr, 1, 1);
+  gfx_set(0.90, 0.87, 0.77, 1);
+  gfx_circle(scx - sx(0.8), scy - sy(0.8), sr * 0.76, 1, 1);
+
+  // Crisp label below
+  gfx_setfont(1, "Arial", sx(9.5), 'b');
+  gfx_set(0.90, 0.89, 0.85, 1);
+  gfx_measurestr(label, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = sy(124);
+  gfx_drawstr(label);
+
+  gfx_setfont(1, "Arial", sx(9), 0);
+  val == 1 ? gfx_set(0.95, 0.42, 0.34, 1) : gfx_set(0.68, 0.66, 0.60, 1);
+  gfx_measurestr(status_text, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = sy(138);
+  gfx_drawstr(status_text);
+);
+
+// Draw 1/4" chrome jack matching photo SEND / RETURN style
+function draw_jack(cx, cy, label) local(scx, scy, sw, sh) (
+  scx = sx(cx); scy = sy(cy);
+  // Outer chrome hex/nut ring
+  gfx_set(0.04, 0.04, 0.05, 1);
+  gfx_circle(scx + sx(1), scy + sy(2), sx(15), 1, 1);
+  gfx_set(0.78, 0.80, 0.82, 1);
+  gfx_circle(scx, scy, sx(14.5), 1, 1);
+  gfx_set(0.92, 0.94, 0.95, 1);
+  gfx_circle(scx - sx(1), scy - sy(1), sx(12), 1, 1);
+  gfx_set(0.30, 0.32, 0.34, 1);
+  gfx_circle(scx, scy, sx(10.5), 1, 1);
+  // Inner shiny sleeve & black bore
+  gfx_set(0.84, 0.86, 0.88, 1);
+  gfx_circle(scx, scy, sx(8.5), 1, 1);
+  gfx_set(0.03, 0.03, 0.04, 1);
+  gfx_circle(scx, scy, sx(6), 1, 1);
+
+  gfx_setfont(1, "Arial", sx(10.5), 'b');
+  gfx_set(0.92, 0.91, 0.87, 1);
+  gfx_measurestr(label, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sy(36);
+  gfx_drawstr(label);
+);
+
+// Handle active knob dragging
+active_knob >= 0 ? (
+  (mouse_cap & 1) ? (
+    sens = ((mouse_cap & 8) ? 0.015 : 0.065) * ((active_max - active_min) / 10);
+    new_val = drag_start_val + (drag_start_y - mouse_y) * sens;
+    new_val = max(active_min, min(active_max, new_val));
+    slider(active_knob) = floor(new_val * 10 + 0.5) / 10;
+    slider_automate(slider(active_knob));
+    update_dsp();
+  ) : (
+    active_knob = -1;
+  );
+);
+
+// ================= 1. TOP BLACK LEATHERETTE TOLEX EDGE =================
+gfx_set(0.07, 0.07, 0.08, 1);
+gfx_rect(0, 0, gfx_w, sy(24));
+// Pebbled leatherette highlight band
+gfx_set(0.14, 0.14, 0.15, 0.7);
+gfx_rect(0, sy(6), gfx_w, sy(8));
+gfx_set(0.18, 0.18, 0.19, 0.45);
+i = 0;
+loop(120,
+  gfx_rect(sx(i * 8.2), sy(8 + (i % 3) * 2), sx(3), sy(2));
+  i += 1;
+);
+// Shadow under top tolex overhang
+gfx_set(0.02, 0.02, 0.02, 1);
+gfx_rect(0, sy(22), gfx_w, sy(4));
+
+// ================= 2. MATTE BLACK METAL CONTROL PANEL =================
+gfx_set(0.12, 0.12, 0.13, 1);
+gfx_rect(0, sy(26), gfx_w, sy(170));
+// Satin top & bottom metal edge highlight
+gfx_set(0.24, 0.24, 0.25, 0.8);
+gfx_line(0, sy(26), gfx_w, sy(26));
+gfx_set(0.05, 0.05, 0.06, 1);
+gfx_rect(0, sy(194), gfx_w, sy(4));
+
+// Crisp vertical white section dividers matching photo
+gfx_set(0.84, 0.83, 0.78, 0.75);
+gfx_line(sx(100), sy(36), sx(100), sy(184));
+gfx_line(sx(322), sy(36), sx(322), sy(184));
+gfx_line(sx(568), sy(36), sx(568), sy(184));
+gfx_line(sx(818), sy(36), sx(818), sy(184));
+
+// Section Header Titles
+gfx_setfont(1, "Arial", sx(11), 'b');
+gfx_set(0.92, 0.91, 0.87, 1);
+gfx_x = sx(172); gfx_y = sy(32); gfx_drawstr("CHANNEL 2/3");
+gfx_x = sx(408); gfx_y = sy(32); gfx_drawstr("TONE STACK");
+gfx_x = sx(668); gfx_y = sy(32); gfx_drawstr("MASTER");
+
+// Distressed / bold cream "Tramp"-style model header on right section
+gfx_setfont(1, "Georgia", sx(20), 'b');
+gfx_set(0.93, 0.92, 0.86, 1);
+gfx_x = sx(848); gfx_y = sy(28); gfx_drawstr("Tramp");
+gfx_setfont(1, "Arial", sx(8.5), 'b');
+gfx_set(0.84, 0.77, 0.58, 1);
+gfx_x = sx(922); gfx_y = sy(38); gfx_drawstr("TUBE");
+
+// ================= 3. CONTROLS LAYOUT =================
+// INPUT Section
+draw_jack(56, 88, "INPUT");
+
+// CHANNEL 2/3 (Gain, Hi-Gain FET Push-Button, Gain Boost)
+draw_knob(1, 152, 88, 20, slider1, 0, 10, 5.5, "GAIN", 0, 0);
+draw_round_button(2, 211, 106, 88, slider2, "MODE", slider2 == 1 ? "HI-GAIN" : "VINTAGE");
+draw_knob(3, 270, 88, 20, slider3, 0, 10, 6.0, "GAIN BOOST", slider2 == 0, 0);
+
+// TONE STACK (Bass, Mid, Treble)
+draw_knob(4, 366, 88, 20, slider4, 0, 10, 5.5, "BASS", 0, 0);
+draw_knob(5, 445, 88, 20, slider5, 0, 10, 5.0, "MID", 0, 0);
+draw_knob(6, 524, 88, 20, slider6, 0, 10, 6.0, "TREBLE", 0, 0);
+
+// MASTER (Presence, Master, Output + Power LED)
+draw_knob(7, 612, 88, 20, slider7, 0, 10, 5.0, "PRESENCE", 0, 0);
+draw_knob(8, 691, 88, 20, slider8, 0, 10, 5.0, "MASTER", 0, 0);
+draw_knob(9, 770, 88, 20, slider9, -24, 12, -6.0, "OUTPUT", 0, 1);
+
+// Glowing Red Power LED next to Output (like photo's VOLUME LED)
+gfx_set(0.95, 0.14, 0.08, 0.38);
+gfx_circle(sx(803), sy(114), sx(7), 1, 1);
+gfx_set(1.0, 0.20, 0.12, 1);
+gfx_circle(sx(803), sy(114), sx(3.5), 1, 1);
+gfx_set(1.0, 0.78, 0.68, 0.95);
+gfx_circle(sx(802.2), sy(113.2), sx(1.3), 1, 1);
+
+// CABINET Section (1x12 Celestion Silverback Speaker Icon + Push-Button)
+// Stylized 12" Celestion Silverback speaker cone with metallic silver dust-cap
+gfx_set(0.05, 0.05, 0.06, 1);
+gfx_circle(sx(862), sy(88), sx(21), 1, 1);
+slider10 == 1 ? gfx_set(0.84, 0.83, 0.78, 0.85) : gfx_set(0.32, 0.32, 0.32, 0.65);
+gfx_circle(sx(862), sy(88), sx(21), 0, 1);
+gfx_set(0.18, 0.18, 0.19, 1);
+gfx_circle(sx(862), sy(88), sx(16), 0, 1);
+gfx_circle(sx(862), sy(88), sx(11), 0, 1);
+// Metallic silver dust-cap
+slider10 == 1 ? gfx_set(0.78, 0.80, 0.82, 1) : gfx_set(0.38, 0.39, 0.40, 1);
+gfx_circle(sx(862), sy(88), sx(7), 1, 1);
+slider10 == 1 ? gfx_set(0.94, 0.95, 0.97, 0.9) : gfx_set(0.46, 0.47, 0.48, 0.6);
+gfx_circle(sx(860.5), sy(86.5), sx(3), 1, 1);
+
+gfx_setfont(1, "Arial", sx(9.5), 'b');
+gfx_set(0.92, 0.91, 0.87, 1);
+gfx_x = sx(835); gfx_y = sy(124); gfx_drawstr("SILVERBACK");
+gfx_setfont(1, "Arial", sx(9), 0);
+gfx_set(0.84, 0.77, 0.58, 0.95);
+gfx_x = sx(849); gfx_y = sy(138); gfx_drawstr("1x12");
+
+draw_round_button(10, 928, 106, 88, slider10, "CAB SIM", slider10 == 1 ? "ON" : "BYPASS");
+
+// ================= 4. BLACK WOVEN GRILLE CLOTH & CREAM EMBLEM =================
+gfx_set(0.05, 0.05, 0.06, 1);
+gfx_rect(0, sy(198), gfx_w, sy(112));
+
+// Fine woven speaker grille texture
+gfx_set(0.09, 0.09, 0.10, 0.55);
+i = 0;
+loop(28,
+  gfx_line(0, sy(198 + i * 4), gfx_w, sy(198 + i * 4));
+  i += 1;
+);
+i = 0;
+loop(245,
+  gfx_line(sx(i * 4), sy(198), sx(i * 4), gfx_h);
+  i += 1;
+);
+
+// Sculpted Black-on-Cream Badge Backing Plaque (like Trace Elliot grille emblem)
+gfx_set(0.01, 0.01, 0.01, 0.95);
+gfx_rect(sx(305), sy(218), sx(370), sy(64));
+gfx_set(0.18, 0.18, 0.19, 0.9);
+gfx_rect(sx(305), sy(218), sx(370), sy(64), 0);
+
+// Sweeping Cream Wave Swooshes (upper arch & lower tail)
+i = 0;
+loop(40,
+  t0 = i / 40;
+  t1 = (i + 1) / 40;
+  // Upper wave over "Charlie"
+  x0 = sx(340 + t0 * 150);
+  y0 = sy(230 - sin(t0 * $pi) * 10);
+  x1 = sx(340 + t1 * 150);
+  y1 = sy(230 - sin(t1 * $pi) * 10);
+  gfx_set(0.92, 0.90, 0.81, 1);
+  gfx_line(x0, y0, x1, y1);
+  gfx_line(x0, y0 + 1, x1, y1 + 1);
+  gfx_line(x0, y0 + 2, x1, y1 + 2);
+
+  // Lower wave under "Amp"
+  x0 = sx(490 + t0 * 155);
+  y0 = sy(270 + sin(t0 * $pi) * 9);
+  x1 = sx(490 + t1 * 155);
+  y1 = sy(270 + sin(t1 * $pi) * 9);
+  gfx_line(x0, y0, x1, y1);
+  gfx_line(x0, y0 + 1, x1, y1 + 1);
+  gfx_line(x0, y0 + 2, x1, y1 + 2);
+  i += 1;
+);
+
+// Raised Cream Serif Emblem Text ("Charlie Amp") centered inside badge plaque
+gfx_setfont(1, "Georgia", sx(38), 'b');
+gfx_measurestr("Charlie Amp", sw, sh);
+gfx_set(0.01, 0.01, 0.01, 1);
+gfx_x = sx(490) - sw * 0.5 + sx(2); gfx_y = sy(250) - sh * 0.5 + sy(2);
+gfx_drawstr("Charlie Amp");
+gfx_set(0.93, 0.91, 0.82, 1);
+gfx_x = sx(490) - sw * 0.5; gfx_y = sy(250) - sh * 0.5;
+gfx_drawstr("Charlie Amp");
+
+// Small mounting screw detail on badge left
+gfx_set(0.28, 0.28, 0.30, 1);
+gfx_circle(sx(322), sy(250), sx(3), 1, 1);
+gfx_set(0.10, 0.10, 0.10, 1);
+gfx_line(sx(320), sy(250), sx(324), sy(250));
+
+// Subtle control hints along bottom edge of grille
+gfx_setfont(1, "Arial", sx(8.5), 0);
+gfx_set(0.42, 0.42, 0.40, 1);
+gfx_x = sx(18); gfx_y = sy(295);
+gfx_drawstr("22ELECTRODES  |  ECC83 TUBE + FET BOOST  |  CELESTION SILVERBACK 1x12");
+gfx_x = sx(668); gfx_y = sy(295);
+gfx_drawstr("DRAG / SCROLL KNOBS  •  DBL-CLICK RESET  •  SHIFT FINE");
+
+last_mouse_cap = mouse_cap;
+mouse_wheel = 0;

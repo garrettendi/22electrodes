@@ -1,0 +1,228 @@
+desc:Biyang Metal End (High-Gain Distortion Sim)
+author: AI Audio DSP
+version: 1.0
+
+// Sliders matching the pedal's 6 knobs and 4 toggle switches
+slider1:50<0,100,0.1>Level (%)
+slider2:65<0,100,0.1>Distortion (%)
+slider3:55<0,100,0.1>Low (Bass %)
+slider4:45<0,100,0.1>Middle (%)
+slider5:40<0,100,0.1>Mid Freq (Sweep %)
+slider6:55<0,100,0.1>High (Treble %)
+
+slider7:0<0,2,1{Modern,Normal,Classic}>Mode (Voicing)
+slider8:0<0,2,1{Normal,Bright,Warm}>Tone (Clipping Character)
+slider9:0<0,1,1{Off,On}>High Cut
+slider10:0<0,1,1{Off,On}>Amp Simulator (4x12 Cab)
+
+@init
+// Biquad filter state variables (Left and Right channels)
+function biquad_reset() (
+  this.x1 = this.x2 = this.y1 = this.y2 = 0;
+);
+
+function biquad_set_peaking(freq, q, gain_db) local(A, w0, alpha, a0) (
+  A = 10^(gain_db / 40);
+  w0 = 2 * $pi * freq / srate;
+  alpha = sin(w0) / (2 * q);
+  
+  a0 = 1 + alpha / A;
+  this.b0 = (1 + alpha * A) / a0;
+  this.b1 = (-2 * cos(w0)) / a0;
+  this.b2 = (1 - alpha * A) / a0;
+  this.a1 = (-2 * cos(w0)) / a0;
+  this.a2 = (1 - alpha / A) / a0;
+);
+
+function biquad_set_lowshelf(freq, q, gain_db) local(A, w0, alpha, beta, a0) (
+  A = 10^(gain_db / 40);
+  w0 = 2 * $pi * freq / srate;
+  alpha = sin(w0) / (2 * q);
+  beta = 2 * sqrt(A) * alpha;
+  
+  a0 = (A + 1) + (A - 1) * cos(w0) + beta;
+  this.b0 = (A * ((A + 1) - (A - 1) * cos(w0) + beta)) / a0;
+  this.b1 = (2 * A * ((A - 1) - (A + 1) * cos(w0))) / a0;
+  this.b2 = (A * ((A + 1) - (A - 1) * cos(w0) - beta)) / a0;
+  this.a1 = (-2 * ((A - 1) + (A + 1) * cos(w0))) / a0;
+  this.a2 = ((A + 1) + (A - 1) * cos(w0) - beta) / a0;
+);
+
+function biquad_set_highshelf(freq, q, gain_db) local(A, w0, alpha, beta, a0) (
+  A = 10^(gain_db / 40);
+  w0 = 2 * $pi * freq / srate;
+  alpha = sin(w0) / (2 * q);
+  beta = 2 * sqrt(A) * alpha;
+  
+  a0 = (A + 1) - (A - 1) * cos(w0) + beta;
+  this.b0 = (A * ((A + 1) + (A - 1) * cos(w0) + beta)) / a0;
+  this.b1 = (-2 * A * ((A - 1) + (A + 1) * cos(w0))) / a0;
+  this.b2 = (A * ((A + 1) + (A - 1) * cos(w0) - beta)) / a0;
+  this.a1 = (2 * ((A - 1) - (A + 1) * cos(w0))) / a0;
+  this.a2 = ((A + 1) - (A - 1) * cos(w0) - beta) / a0;
+);
+
+function biquad_set_lp(freq, q) local(w0, alpha, a0) (
+  w0 = 2 * $pi * freq / srate;
+  alpha = sin(w0) / (2 * q);
+  a0 = 1 + alpha;
+  this.b0 = ((1 - cos(w0)) / 2) / a0;
+  this.b1 = (1 - cos(w0)) / a0;
+  this.b2 = ((1 - cos(w0)) / 2) / a0;
+  this.a1 = (-2 * cos(w0)) / a0;
+  this.a2 = (1 - alpha) / a0;
+);
+
+function biquad_set_hp(freq, q) local(w0, alpha, a0) (
+  w0 = 2 * $pi * freq / srate;
+  alpha = sin(w0) / (2 * q);
+  a0 = 1 + alpha;
+  this.b0 = ((1 + cos(w0)) / 2) / a0;
+  this.b1 = -(1 + cos(w0)) / a0;
+  this.b2 = ((1 + cos(w0)) / 2) / a0;
+  this.a1 = (-2 * cos(w0)) / a0;
+  this.a2 = (1 - alpha) / a0;
+);
+
+function biquad_tick(x) local(y) (
+  y = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
+  this.x2 = this.x1;
+  this.x1 = x;
+  this.y2 = this.y1;
+  this.y1 = y;
+  y;
+);
+
+// Initialize filter instances
+in_hp_L.biquad_reset(); in_hp_R.biquad_reset();
+pre_mid_L.biquad_reset(); pre_mid_R.biquad_reset();
+tone_lp_L.biquad_reset(); tone_lp_R.biquad_reset();
+eq_low_L.biquad_reset(); eq_low_R.biquad_reset();
+eq_mid_L.biquad_reset(); eq_mid_R.biquad_reset();
+eq_high_L.biquad_reset(); eq_high_R.biquad_reset();
+hicut_L.biquad_reset(); hicut_R.biquad_reset();
+cab_hp_L.biquad_reset(); cab_hp_R.biquad_reset();
+cab_lp_L.biquad_reset(); cab_lp_R.biquad_reset();
+cab_notch_L.biquad_reset(); cab_notch_R.biquad_reset();
+
+@slider
+// Output Level (exponential taper)
+out_gain = (slider1 / 100)^2 * 1.8;
+
+// Distortion Drive (1x to 45x gain before dual-stage clipping)
+drive = 1 + (slider2 / 100)^2.2 * 45;
+
+// Pre-clipping tightener (cuts sub-bass mud so palm mutes stay tight)
+in_hp_L.biquad_set_hp(95, 0.707);
+in_hp_R.biquad_set_hp(95, 0.707);
+
+// Mode Switch (Modern / Normal / Classic pre-EQ voicing)
+slider7 == 0 ? ( // Modern: tight mid-push into clipping
+  pre_mid_L.biquad_set_peaking(1400, 1.2, 4.5);
+  pre_mid_R.biquad_set_peaking(1400, 1.2, 4.5);
+) : slider7 == 1 ? ( // Normal: balanced
+  pre_mid_L.biquad_set_peaking(1000, 1.0, 1.5);
+  pre_mid_R.biquad_set_peaking(1000, 1.0, 1.5);
+) : ( // Classic: warmer lower-mid saturation (Laney/Marshall flavor)
+  pre_mid_L.biquad_set_peaking(750, 0.9, 3.5);
+  pre_mid_R.biquad_set_peaking(750, 0.9, 3.5);
+);
+
+// Tone Switch (Normal / Bright / Warm clipping contour)
+slider8 == 0 ? ( // Normal
+  tone_lp_L.biquad_set_lp(6800, 0.707);
+  tone_lp_R.biquad_set_lp(6800, 0.707);
+  tone_comp = 1.0;
+) : slider8 == 1 ? ( // Bright: aggressive upper bite
+  tone_lp_L.biquad_set_lp(9500, 0.85);
+  tone_lp_R.biquad_set_lp(9500, 0.85);
+  tone_comp = 1.05;
+) : ( // Warm: dark, compressed, slightly lower output like the hardware
+  tone_lp_L.biquad_set_lp(3600, 0.707);
+  tone_lp_R.biquad_set_lp(3600, 0.707);
+  tone_comp = 0.82;
+);
+
+// Post-Distortion 3-Band EQ + Sweepable Mid Frequency
+low_db = (slider3 - 50) * 0.28; // +/- 14 dB
+eq_low_L.biquad_set_lowshelf(110, 0.75, low_db);
+eq_low_R.biquad_set_lowshelf(110, 0.75, low_db);
+
+// Sweepable Mid Freq (250 Hz to 2.5 kHz) + Mid Gain (+/- 16 dB for deep scoops)
+mid_freq = 250 * (10^(slider5 / 100));
+mid_db = (slider4 - 50) * 0.32;
+eq_mid_L.biquad_set_peaking(mid_freq, 1.4, mid_db);
+eq_mid_R.biquad_set_peaking(mid_freq, 1.4, mid_db);
+
+high_db = (slider6 - 50) * 0.28; // +/- 14 dB
+eq_high_L.biquad_set_highshelf(3200, 0.75, high_db);
+eq_high_R.biquad_set_highshelf(3200, 0.75, high_db);
+
+// High Cut Toggle (shaves off fizzy top-end)
+hicut_freq = slider9 == 1 ? 4200 : 16000;
+hicut_L.biquad_set_lp(hicut_freq, 0.8);
+hicut_R.biquad_set_lp(hicut_freq, 0.8);
+
+// Amp Simulator Toggle (Analog 4x12 Cab Filter Curve + Volume Boost)
+cab_hp_L.biquad_set_hp(85, 0.9);
+cab_hp_R.biquad_set_hp(85, 0.9);
+cab_lp_L.biquad_set_lp(4800, 1.1);
+cab_lp_R.biquad_set_lp(4800, 1.1);
+cab_notch_L.biquad_set_peaking(2200, 2.2, -6.5); // Speaker cone fizz dip
+cab_notch_R.biquad_set_peaking(2200, 2.2, -6.5);
+
+@sample
+// Asymmetric FET-style soft/hard clipping helper
+function clip_stage(x) local(s) (
+  // Slight DC offset simulates asymmetric FET biasing
+  s = x + 0.08;
+  // Soft hyperbolic saturation + hard diode-style ceiling
+  s = (2 / $pi) * atan(s * 1.4);
+  s = max(-0.85, min(0.85, s));
+  s - 0.05;
+);
+
+// --- LEFT CHANNEL ---
+L = spl0;
+L = in_hp_L.biquad_tick(L);
+L = pre_mid_L.biquad_tick(L);
+
+// Dual-stage cascading gain
+L = clip_stage(L * drive * 0.45);
+L = clip_stage(L * (1.5 + drive * 0.12));
+
+L = tone_lp_L.biquad_tick(L) * tone_comp;
+L = eq_low_L.biquad_tick(L);
+L = eq_mid_L.biquad_tick(L);
+L = eq_high_L.biquad_tick(L);
+L = hicut_L.biquad_tick(L);
+
+slider10 == 1 ? (
+  L = cab_hp_L.biquad_tick(L);
+  L = cab_notch_L.biquad_tick(L);
+  L = cab_lp_L.biquad_tick(L) * 1.35; // Hardware jumps in volume with Amp Sim on
+);
+
+spl0 = L * out_gain;
+
+// --- RIGHT CHANNEL ---
+R = spl1;
+R = in_hp_R.biquad_tick(R);
+R = pre_mid_R.biquad_tick(R);
+
+R = clip_stage(R * drive * 0.45);
+R = clip_stage(R * (1.5 + drive * 0.12));
+
+R = tone_lp_R.biquad_tick(R) * tone_comp;
+R = eq_low_R.biquad_tick(R);
+R = eq_mid_R.biquad_tick(R);
+R = eq_high_R.biquad_tick(R);
+R = hicut_R.biquad_tick(R);
+
+slider10 == 1 ? (
+  R = cab_hp_R.biquad_tick(R);
+  R = cab_notch_R.biquad_tick(R);
+  R = cab_lp_R.biquad_tick(R) * 1.35;
+);
+
+spl1 = R * out_gain;

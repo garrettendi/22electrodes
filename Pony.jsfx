@@ -1,0 +1,124 @@
+desc:Morley Bad Horsie 2 - Envelope Wah
+tags: filter wah envelope guitar
+author: AI Assistant
+
+// Hardware Controls (Morley Bad Horsie 2)
+slider1:0<0,1,1{Bad Horsie (Preset),Contour Mode}>Contour Switch
+slider2:5<0,10,0.1>Contour (Tone / Peak Ceiling)
+slider3:5<0,10,0.1>Level (Contour Mode Output)
+
+// Envelope & Feel Controls
+slider4:6.5<0,10,0.1>Envelope Sensitivity (Pick Attack)
+slider5:100<0,100,1>Wet / Dry Mix (%)
+
+in_pin:left input
+in_pin:right input
+out_pin:left output
+out_pin:right output
+
+@init
+// Envelope follower state
+env = 0;
+
+// State-variable filter states (L/R)
+lp_l = 0; bp_l = 0; hp_l = 0;
+lp_r = 0; bp_r = 0; hp_r = 0;
+
+// Smooth parameter transitions
+smooth_freq = 400;
+smooth_gain = 1;
+
+@slider
+contour_mode = slider1;
+contour_val  = slider2 / 10.0; // Normalized 0.0 to 1.0
+level_val    = slider3 / 10.0; // Normalized 0.0 to 1.0
+sens_val     = slider4 / 10.0; // Normalized 0.0 to 1.0
+wet_mix      = slider5 / 100.0;
+dry_mix      = 1.0 - wet_mix;
+
+// Envelope detector attack/release (tuned for obvious guitar wah)
+att_ms = 6.0;
+rel_ms = 140.0;
+att_coef = exp(-1.0 / (srate * (att_ms * 0.001)));
+rel_coef = exp(-1.0 / (srate * (rel_ms * 0.001)));
+
+// Sensitivity scaling (maps pick dynamics to full sweep)
+input_drive = 1.5 + (sens_val * 18.0);
+
+// Output gain calculation (Level knob only active in Contour Mode, like hardware)
+contour_mode == 1 ? (
+  // 0 = -6dB, 5 = +3dB (unity/slight boost), 10 = +12dB
+  target_gain = 10 ^ (((level_val - 0.35) * 18.0) / 20.0);
+) : (
+  // Standard Bad Horsie preset slight vocal boost (+2.5 dB)
+  target_gain = 1.33;
+);
+
+@sample
+// 1. Mono sum for envelope detection
+det_in = max(abs(spl0), abs(spl1)) * input_drive;
+
+// Soft-knee envelope follower
+det_in > env ? (
+  env = att_coef * env + (1.0 - att_coef) * det_in;
+) : (
+  env = rel_coef * env + (1.0 - rel_coef) * det_in;
+);
+
+// Clamp envelope to 0.0 - 1.0 with slight curve for expressive "quack"
+env_clamped = min(1.0, env);
+sweep = env_clamped ^ 0.85;
+
+// 2. Frequency & Q Calculation based on Bad Horsie 2 Mode
+contour_mode == 0 ? (
+  // Steve Vai Bad Horsie Preset Mode: Wide, aggressive sweep
+  min_freq = 330.0;
+  max_freq = 2150.0;
+  q_res    = 4.8; // High resonance for unmistakable wah vocal formant
+) : (
+  // Contour Mode: Contour knob shifts frequency range and peak character
+  min_freq = 280.0 + (contour_val * 180.0);
+  max_freq = 1350.0 + (contour_val * 1350.0);
+  q_res    = 4.2 + (contour_val * 1.6);
+);
+
+target_freq = min_freq + sweep * (max_freq - min_freq);
+
+// Smooth frequency and gain to avoid zipper noise
+smooth_freq = 0.992 * smooth_freq + 0.008 * target_freq;
+smooth_gain = 0.995 * smooth_gain + 0.005 * target_gain;
+
+// 3. Morley Optical Wah Filter Topology (2x Oversampled SVF for stability)
+f = 2.0 * sin($pi * min(smooth_freq, srate * 0.45) / srate);
+damp = 1.0 / q_res;
+
+// Left Channel (2x oversampled step)
+lp_l += f * bp_l;
+hp_l = spl0 - lp_l - damp * bp_l;
+bp_l += f * hp_l;
+
+lp_l += f * bp_l;
+hp_l = spl0 - lp_l - damp * bp_l;
+bp_l += f * hp_l;
+
+// Right Channel (2x oversampled step)
+lp_r += f * bp_r;
+hp_r = spl1 - lp_r - damp * bp_r;
+bp_r += f * hp_r;
+
+lp_r += f * bp_r;
+hp_r = spl1 - lp_r - damp * bp_r;
+bp_r += f * hp_r;
+
+// 4. Morley "Thick" Voicing Blend
+// Morley wahs retain more low-mid body than a Crybaby (blend 82% Bandpass + 18% Lowpass)
+wah_l = (bp_l * 0.82 + lp_l * 0.18) * smooth_gain;
+wah_r = (bp_r * 0.82 + lp_r * 0.18) * smooth_gain;
+
+// Subtle analog op-amp soft clipping for harmonic bite
+wah_l = (2.0 / $pi) * atan(wah_l * 1.15);
+wah_r = (2.0 / $pi) * atan(wah_r * 1.15);
+
+// 5. Final Output Mix
+spl0 = (spl0 * dry_mix) + (wah_l * wet_mix);
+spl1 = (spl1 * dry_mix) + (wah_r * wet_mix);

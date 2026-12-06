@@ -641,10 +641,10 @@ gfx_circle(sx(860.5), sy(86.5), sx(3), 1, 1);
 
 gfx_setfont(1, "Arial", sx(9.5), 'b');
 gfx_set(0.92, 0.91, 0.87, 1);
-gfx_x = sx(835); gfx_y = sy(124); gfx_drawstr("SILVER");
+gfx_x = sx(835); gfx_y = sy(124); gfx_drawstr("       SILVER");
 gfx_setfont(1, "Arial", sx(9), 0);
 gfx_set(0.84, 0.77, 0.58, 0.95);
-gfx_x = sx(849); gfx_y = sy(138); gfx_drawstr("1x12");
+gfx_x = sx(849); gfx_y = sy(138); gfx_drawstr("   1x12");
 
 draw_round_button(10, 928, 106, 88, slider10, "CAB SIM", slider10 == 1 ? "ON" : "BYPASS");
 

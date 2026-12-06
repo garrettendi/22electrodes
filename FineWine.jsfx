@@ -1,8 +1,8 @@
-desc:Behringer Vintager GM110 Sim
+desc:22electrodes Fine Wine Amp Sim
 //tags: guitar amp analog modeling saturation eq cabsim
 //author: AI Assistant
 
-slider1:0<0,2,1{Tweed (Fender),British (Marshall),California (Mesa)}>Amp Model
+slider1:0<0,2,1{Tweed,British,California}>Amp Model
 slider2:0<0,2,1{Clean,Hi Gain,Hot}>Gain Mode
 slider3:1<0,2,1{Flat (Direct),UK (4x12 Closed),US (2x12 Open)}>Speaker Sim
 slider4:5<0,10,0.1>Drive
@@ -114,7 +114,7 @@ eq_low.biquad_set(3, 110, 0.707, slider5);
 eq_mid.biquad_set(2, 650, 0.85, slider6);
 eq_hi.biquad_set(4, 3000, 0.707, slider7);
 
-// 4. Analog Speaker Simulation (SansAmp-style multi-pole filter network)
+// 4. Analog Speaker Simulation (multi-pole filter network)
 slider3 == 0 ? ( // Flat (slight anti-fizz rolloff like GM110 flat circuit)
   cab_hp.biquad_set(1, 40, 0.707, 0);
   cab_notch.biquad_set(2, 1000, 1.0, 0);

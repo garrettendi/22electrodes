@@ -261,7 +261,7 @@ scale = max(scale, 0.6);
 function sx(v) ( v * scale; );
 function sy(v) ( v * scale; );
 
-// Helper to draw Peavey-style rotary knob with ticks and value readout
+// Helper to draw rotary knob with ticks and value readout
 function draw_knob(id, cx, cy, r, val, label) local(ang, i, tick_ang, tx1, ty1, tx2, ty2, px, py, str, sw, sh, is_hover) (
   cx = sx(cx); cy = sy(cy); r = sx(r);
   
@@ -452,7 +452,7 @@ gfx_circle(sx(796), sy(24), sx(4), 1);
 gfx_circle(sx(24), sy(246), sx(4), 1);
 gfx_circle(sx(796), sy(246), sx(4), 1);
 
-// ICONIC PEAVEY RED STRIPE ACROSS LOWER FACEPLATE
+// ICONIC RED STRIPE ACROSS LOWER FACEPLATE
 gfx_set(0.80, 0.07, 0.09, 1);
 gfx_rect(sx(15), sy(218), sx(790), sy(14));
 gfx_set(0.95, 0.25, 0.25, 0.5);
@@ -461,7 +461,7 @@ gfx_set(0.45, 0.02, 0.03, 1);
 gfx_line(sx(15), sy(232), sx(805), sy(232));
 
 // ================= HEADER / BRANDING =================
-// Pointed silver Peavey-style emblem badge
+// Pointed silver emblem badge
 gfx_set(0.82, 0.84, 0.87, 1);
 gfx_triangle(sx(35), sy(26), sx(175), sy(26), sx(162), sy(52));
 gfx_triangle(sx(35), sy(26), sx(48), sy(52), sx(162), sy(52));

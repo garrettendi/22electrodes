@@ -1,9 +1,9 @@
-desc:Morley Bad Horsie 2 - Envelope Wah
+desc:22electrodes Pony Envelope Wah
 tags: filter wah envelope guitar
 author: AI Assistant
 
-// Hardware Controls (Morley Bad Horsie 2)
-slider1:0<0,1,1{Bad Horsie (Preset),Contour Mode}>Contour Switch
+// Hardware Controls
+slider1:0<0,1,1{Pony (Preset),Contour Mode}>Contour Switch
 slider2:5<0,10,0.1>Contour (Tone / Peak Ceiling)
 slider3:5<0,10,0.1>Level (Contour Mode Output)
 
@@ -50,7 +50,7 @@ contour_mode == 1 ? (
   // 0 = -6dB, 5 = +3dB (unity/slight boost), 10 = +12dB
   target_gain = 10 ^ (((level_val - 0.35) * 18.0) / 20.0);
 ) : (
-  // Standard Bad Horsie preset slight vocal boost (+2.5 dB)
+  // Standard preset slight vocal boost (+2.5 dB)
   target_gain = 1.33;
 );
 
@@ -69,9 +69,9 @@ det_in > env ? (
 env_clamped = min(1.0, env);
 sweep = env_clamped ^ 0.85;
 
-// 2. Frequency & Q Calculation based on Bad Horsie 2 Mode
+// 2. Frequency & Q Calculation based Pony Mode
 contour_mode == 0 ? (
-  // Steve Vai Bad Horsie Preset Mode: Wide, aggressive sweep
+  // Preset Mode: Wide, aggressive sweep
   min_freq = 330.0;
   max_freq = 2150.0;
   q_res    = 4.8; // High resonance for unmistakable wah vocal formant
@@ -88,7 +88,7 @@ target_freq = min_freq + sweep * (max_freq - min_freq);
 smooth_freq = 0.992 * smooth_freq + 0.008 * target_freq;
 smooth_gain = 0.995 * smooth_gain + 0.005 * target_gain;
 
-// 3. Morley Optical Wah Filter Topology (2x Oversampled SVF for stability)
+// 3. Optical Wah Filter Topology (2x Oversampled SVF for stability)
 f = 2.0 * sin($pi * min(smooth_freq, srate * 0.45) / srate);
 damp = 1.0 / q_res;
 
@@ -110,8 +110,7 @@ lp_r += f * bp_r;
 hp_r = spl1 - lp_r - damp * bp_r;
 bp_r += f * hp_r;
 
-// 4. Morley "Thick" Voicing Blend
-// Morley wahs retain more low-mid body than a Crybaby (blend 82% Bandpass + 18% Lowpass)
+// 4. "Thick" Voicing Blend
 wah_l = (bp_l * 0.82 + lp_l * 0.18) * smooth_gain;
 wah_r = (bp_r * 0.82 + lp_r * 0.18) * smooth_gain;
 

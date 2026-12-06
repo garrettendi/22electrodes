@@ -1,6 +1,6 @@
 desc:22electrodes Charlie Amp (Gain Channel)
 author: garrettendi, Google Gemini
-version:1.0
+version:1.0.1
 tags:guitar amp
 
 slider1:5.5<0,10,0.1>-Gain (ECC83 Cascaded)
@@ -12,7 +12,7 @@ slider6:6.0<0,10,0.1>-Treble
 slider7:5.0<0,10,0.1>-Presence
 slider8:5.0<0,10,0.1>-Master (Power Amp Sag)
 slider9:-6.0<-24,12,0.1>-Output Level (dB)
-slider10:1<0,1,1{Off (External IR),On (1x12 Silverback)}>-Cab Sim (Celestion Silverback)
+slider10:1<0,1,1{Off (External IR),On (1x12 Silver)}>-Cab Sim (Silver)
 
 @init
 // Helper functions for Biquad filters
@@ -168,7 +168,7 @@ pwr_resL.biquad_init(); pwr_resR.biquad_init();
 pwr_presL.biquad_init(); pwr_presR.biquad_init();
 aa_lpfL.biquad_init(); aa_lpfR.biquad_init();
 
-// 1x12 Celestion Silverback Cab Sim filters (L & R)
+// 1x12 Silver Cab Sim filters (L & R)
 cab_hpfL.biquad_init(); cab_hpfR.biquad_init();
 cab_resL.biquad_init(); cab_resR.biquad_init();
 cab_boxL.biquad_init(); cab_boxR.biquad_init();
@@ -221,7 +221,7 @@ function update_dsp() (
   aa_lpfL.set_lpf(7500, 0.8);
   aa_lpfR.set_lpf(7500, 0.8);
 
-  // 1x12 Open/Semi-Open Cabinet + Celestion Silverback 12" Speaker Sim
+  // 1x12 Open/Semi-Open Cabinet + Silver 12" Speaker Sim
   cab_hpfL.set_hpf(78, 0.85);           cab_hpfR.set_hpf(78, 0.85);
   cab_resL.set_peaking(105, 1.5, 3.2);  cab_resR.set_peaking(105, 1.5, 3.2);
   cab_boxL.set_peaking(240, 1.2, -2.2); cab_boxR.set_peaking(240, 1.2, -2.2);
@@ -278,7 +278,7 @@ sR = pwr_presR.biquad_proc(sR);
 sR = (2/$pi) * atan(sR * pwr_drive);
 sR = aa_lpfR.biquad_proc(sR);
 
-// 6. Simulated 1x12 Cabinet & Celestion Silverback 12" Speaker
+// 6. Simulated 1x12 Cabinet & Silver 12" Speaker
 use_cab ? (
   sL = cab_hpfL.biquad_proc(sL);
   sL = cab_resL.biquad_proc(sL);
@@ -316,7 +316,7 @@ scale = max(scale, 0.55);
 function sx(v) ( v * scale; );
 function sy(v) ( v * scale; );
 
-// Draw Trace Elliot Tramp-style cream fluted teardrop pointer knob
+// Draw cream fluted teardrop pointer knob
 function draw_knob(id, cx, cy, r, val, min_v, max_v, def_v, label, is_dimmed, is_db)
 local(scx, scy, sr, norm, ang, i, tick_ang, tx1, ty1, tx2, ty2, tip_x, tip_y, sh1_x, sh1_y, sh2_x, sh2_y, str, sw, sh, is_hover, step_amt, nv, dim) (
   scx = sx(cx); scy = sy(cy); sr = sx(r);
@@ -352,7 +352,7 @@ local(scx, scy, sr, norm, ang, i, tick_ang, tx1, ty1, tx2, ty2, tip_x, tip_y, sh
     update_dsp();
   );
 
-  // Subtle faceplate dial ticks around upper arc + Tramp hollow/filled bottom dots
+  // Subtle faceplate dial ticks around upper arc + hollow/filled bottom dots
   i = 0;
   loop(11,
     tick_ang = (-135 + i * 27) * $pi / 180;
@@ -457,7 +457,7 @@ local(scx, scy, sr, norm, ang, i, tick_ang, tx1, ty1, tx2, ty2, tip_x, tip_y, sh
   gfx_drawstr(str);
 );
 
-// Draw small round cream push-button with glowing red LED above it (matching Tramp CH 2/3 & CH 3 buttons)
+// Draw small round cream push-button with glowing red LED above it (matching CH 2/3 & CH 3 buttons)
 function draw_round_button(id, cx, cy, led_y, val, label, status_text)
 local(scx, scy, sly, sr, sw, sh, is_hover) (
   scx = sx(cx); scy = sy(cy); sly = sy(led_y); sr = sx(7);
@@ -589,7 +589,7 @@ gfx_x = sx(172); gfx_y = sy(32); gfx_drawstr("CHANNEL 2/3");
 gfx_x = sx(408); gfx_y = sy(32); gfx_drawstr("TONE STACK");
 gfx_x = sx(668); gfx_y = sy(32); gfx_drawstr("MASTER");
 
-// Distressed / bold cream "Tramp"-style model header on right section
+// Distressed / bold cream-style model header on right section
 gfx_setfont(1, "Georgia", sx(20), 'b');
 gfx_set(0.93, 0.92, 0.86, 1);
 gfx_x = sx(848); gfx_y = sy(28); gfx_drawstr("Tramp");
@@ -624,8 +624,8 @@ gfx_circle(sx(803), sy(114), sx(3.5), 1, 1);
 gfx_set(1.0, 0.78, 0.68, 0.95);
 gfx_circle(sx(802.2), sy(113.2), sx(1.3), 1, 1);
 
-// CABINET Section (1x12 Celestion Silverback Speaker Icon + Push-Button)
-// Stylized 12" Celestion Silverback speaker cone with metallic silver dust-cap
+// CABINET Section (1x12 Silver Speaker Icon + Push-Button)
+// Stylized 12" Silver speaker cone with metallic silver dust-cap
 gfx_set(0.05, 0.05, 0.06, 1);
 gfx_circle(sx(862), sy(88), sx(21), 1, 1);
 slider10 == 1 ? gfx_set(0.84, 0.83, 0.78, 0.85) : gfx_set(0.32, 0.32, 0.32, 0.65);
@@ -641,7 +641,7 @@ gfx_circle(sx(860.5), sy(86.5), sx(3), 1, 1);
 
 gfx_setfont(1, "Arial", sx(9.5), 'b');
 gfx_set(0.92, 0.91, 0.87, 1);
-gfx_x = sx(835); gfx_y = sy(124); gfx_drawstr("SILVERBACK");
+gfx_x = sx(835); gfx_y = sy(124); gfx_drawstr("SILVER");
 gfx_setfont(1, "Arial", sx(9), 0);
 gfx_set(0.84, 0.77, 0.58, 0.95);
 gfx_x = sx(849); gfx_y = sy(138); gfx_drawstr("1x12");
@@ -665,7 +665,7 @@ loop(245,
   i += 1;
 );
 
-// Sculpted Black-on-Cream Badge Backing Plaque (like Trace Elliot grille emblem)
+// Sculpted Black-on-Cream Badge Backing Plaque (like grille emblem)
 gfx_set(0.01, 0.01, 0.01, 0.95);
 gfx_rect(sx(305), sy(218), sx(370), sy(64));
 gfx_set(0.18, 0.18, 0.19, 0.9);
@@ -717,7 +717,7 @@ gfx_line(sx(320), sy(250), sx(324), sy(250));
 gfx_setfont(1, "Arial", sx(8.5), 0);
 gfx_set(0.42, 0.42, 0.40, 1);
 gfx_x = sx(18); gfx_y = sy(295);
-gfx_drawstr("22ELECTRODES  |  ECC83 TUBE + FET BOOST  |  CELESTION SILVERBACK 1x12");
+gfx_drawstr("22ELECTRODES  |  ECC83 TUBE + FET BOOST  |  SILVER 1x12");
 gfx_x = sx(668); gfx_y = sy(295);
 gfx_drawstr("DRAG / SCROLL KNOBS  •  DBL-CLICK RESET  •  SHIFT FINE");
 

@@ -1,4 +1,4 @@
-desc:90 Style Phaser
+desc:22electrodes 90 Style Phaser
 author: AI Assistant
 version: 1.0
 tags: modulation phaser guitar vintage
@@ -54,12 +54,12 @@ smooth_fb += (target_fb - smooth_fb) * 0.002;
 lfo_phase += smooth_rate / srate;
 lfo_phase >= 1.0 ? lfo_phase -= 1.0;
 
-// Phase 90 uses a triangle LFO driving JFETs (which creates an asymmetric sweep)
+// 90 uses a triangle LFO driving JFETs (which creates an asymmetric sweep)
 tri = lfo_phase < 0.5 ? (lfo_phase * 2.0) : (2.0 - lfo_phase * 2.0);
 // Exponential curve mimics JFET Vgs-to-resistance response
 mod = tri * tri;
 
-// Sweep range tuned to classic Phase 90 notch frequencies (~220 Hz to ~1.8 kHz)
+// Sweep range tuned to classic Phase notch frequencies (~220 Hz to ~1.8 kHz)
 f_min = 220;
 f_max = 1850;
 freq = f_min + mod * (f_max - f_min);

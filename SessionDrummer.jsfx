@@ -3,7 +3,7 @@ author: garrettendi, Google Gemini
 version:0.1
 tags: MIDI generator drums groove
 
-slider1:0<0,2,1{John Bonham (Heavy Levee Groove),Jeff Porcaro (Half-Time Shuffle),Clyde Stubblefield (Funky Drummer)}>Drummer Style
+slider1:0<0,2,1{John (Heavy Levee Groove),Jeff (Half-Time Shuffle),Clyde (Funky Drummer)}>Drummer Style
 slider2:0.5<0,1,0.01>Groove / Pocket Intensity
 slider3:0.3<0,1,0.01>Ghost Note & Fill Variation
 slider4:100<50,127,1>Base Velocity
@@ -82,7 +82,7 @@ function schedule_note(delay_samples, note, vel, dur_samples) local(i, found) (
     rand_time = (rand(2) - 1) * (samples_per_step * 0.04) * pocket;
 
     // =================================================================
-    // 1. JOHN BONHAM: Heavy, behind-the-beat, triplet kick doubles
+    // 1. JOHN: Heavy, behind-the-beat, triplet kick doubles
     // =================================================================
     style == 0 ? (
       // Heavy laid-back snare on 2 and 4 (steps 4 and 12)
@@ -109,7 +109,7 @@ function schedule_note(delay_samples, note, vel, dur_samples) local(i, found) (
     );
 
     // =================================================================
-    // 2. JEFF PORCARO: Half-Time Shuffle (12-step triplet grid)
+    // 2. JEFF: Half-Time Shuffle (12-step triplet grid)
     // =================================================================
     style == 1 ? (
       // Shuffle Hi-Hat on triplet partials 1 and 3 of every beat (steps 0, 2, 3, 5, 6, 8, 9, 11)
@@ -130,7 +130,7 @@ function schedule_note(delay_samples, note, vel, dur_samples) local(i, found) (
         schedule_note(rand_time, SNARE, base_vel + 10, samples_per_step);
       );
       
-      // Syncopated Bo Diddley / Purdie-style Kick (steps 0, 5, 8, and optional 11)
+      // Syncopated Bo / Purdie-style Kick (steps 0, 5, 8, and optional 11)
       (cur_step == 0 || cur_step == 5 || cur_step == 8) ? (
         schedule_note(rand_time, KICK, base_vel + 5 + rand_vel, samples_per_step);
       );
@@ -140,7 +140,7 @@ function schedule_note(delay_samples, note, vel, dur_samples) local(i, found) (
     );
 
     // =================================================================
-    // 3. CLYDE STUBBLEFIELD: "Funky Drummer" 16th-note syncopation
+    // 3. CLYDE: "Funky Drummer" 16th-note syncopation
     // =================================================================
     style == 2 ? (
       // Crisp 16th-note swing on even-numbered 16ths (the "e" and "a")

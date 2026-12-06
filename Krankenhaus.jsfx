@@ -3,7 +3,7 @@ author: garrettendi, Google Gemini
 version:0.1
 tags:guitar amp distortion preamp high-gain
 
-// Sliders match the physical Krankenstein Krank Channel layout
+// Sliders match the physical Channel layout
 slider1:7.0<0,10,0.1>Gain
 slider2:0<0,1,1{Off (Stock),On (Pull Hot-Rod Boost)}>Master Pull-Boost
 slider3:5.0<0,10,0.1>Bass
@@ -78,7 +78,7 @@ os_on = slider9;
 // Effective sample rate for oversampling
 eff_sr = os_on ? srate * 2.0 : srate;
 
-// --- Stage Coupling & Voicing Filters (Krankenstein Circuit Values) ---
+// --- Stage Coupling & Voicing Filters (Circuit Values) ---
 // Input grid stopper + tight bass coupling (0.022uF into 1M/470k)
 in_hp.set_hp(85.0, eff_sr);
 in_lp.set_lp(6500.0, eff_sr);
@@ -91,7 +91,7 @@ s1_lp.set_lp(5800.0, eff_sr);
 s2_hp.set_hp(220.0, eff_sr);
 s2_lp.set_lp(5200.0, eff_sr);
 
-// Stage 3 -> Stage 4 (Signature Krankenstein 2.7k cathode stage)
+// Stage 3 -> Stage 4 (Signature 2.7k cathode stage)
 s3_hp.set_hp(180.0, eff_sr);
 s3_lp.set_lp(4800.0, eff_sr);
 
@@ -111,7 +111,7 @@ a1_b =   -2.0 * ((A_b - 1.0) + (A_b + 1.0) * cos(w_b));
 a2_b =           (A_b + 1.0) + (A_b - 1.0) * cos(w_b) - 2.0 * sqrt(A_b) * alpha_b;
 b0_b /= a0_b; b1_b /= a0_b; b2_b /= a0_b; a1_b /= a0_b; a2_b /= a0_b;
 
-// Midrange / Sweep peaking filter (Q = 1.6 for aggressive Krank scoop/boost)
+// Midrange / Sweep peaking filter (Q = 1.6 for aggressive scoop/boost)
 w_m = 2.0 * $pi * sweep_freq / srate;
 alpha_m = sin(w_m) / (2.0 * 1.6);
 A_m = 10 ^ (mid_db / 40.0);
@@ -168,7 +168,7 @@ function process_preamp(sig) local(v) (
   v = s3_hp.proc_hp(v);
   v = s3_lp.proc_lp(v);
 
-  // V3A: Fourth Gain Stage (Krankenstein 2.7k Cathode Bias Stage)
+  // V3A: Fourth Gain Stage  2.7k Cathode Bias Stage)
   // Higher bias & tighter clipping than Rev1 (which uses 4.7k)
   v = triode_stage(v * 2.6, 0.28, 0.90, 0.80);
 

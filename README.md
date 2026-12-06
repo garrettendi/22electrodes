@@ -15,9 +15,14 @@ Further development needed:
 * _Metal Finish_ - a simulation of the Biyang Metal End pedal.
 * _Modelled Guitar_ - a start on a physically modelled electric guitar - very much a prototype.
 * _Pincher_ - an effect to create the sound of a pinch harmonic when applied to a guitar sample.
+* _Phaser_ - an emultion of an MXR Phase 90 phaser pedal.
 * _Pony_ - an envelope filter style effect to simulate a Morley Bad Horsie wah.
 * _Robin_ - an amp simulation of a Peavey Bandit 112 "red stripe" Transtube amp.
 
 The following were never finished and are unlikely to be developed further:
 
 * _Session Drummer_ - I planned to make a MIDI generator that would mimic famous drummers, generating grooves and fills. This one was my first plugin but it's been dropped since.
+
+## Trademarks
+
+All product names, brands, and trademarks mentioned in this project are the property of their respective owners. Their use in this project is for identification and reference purposes only and does not imply endorsement or affiliation.

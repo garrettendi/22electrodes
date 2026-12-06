@@ -1,0 +1,23 @@
+# 22electrodes JSFX plugins
+
+There were a number of plugins I wished to exist, that I could not find. Niche cases that I wanted to fulfil.
+So with the help of AI, I have started creating a nunber of JSFX plugins with the view to put them through Reapack at some point.
+
+For now these are the usable, release-complete plugins (that may still be changed in the future):
+
+* _Charlie_ - an amp simulation based on the drive channels of the Trace Elliot Tramp Tube amp.
+
+Further development needed:
+
+* _Drum Crack Shaper_ - a plugin to enhance the "crack" of a snare. Could also be put on a drum bus,
+* _Fine Wine_ - an amp simuation based on a Behringer Vintager GM110 amp.
+* _Krankenhaus_ - an amp simulation based on a Krank Krankenstein head.
+* _Metal Finish_ - a simulation of the Biyang Metal End pedal.
+* _Modelled Guitar_ - a start on a physically modelled electric guitar - very much a prototype.
+* _Pincher_ - an effect to create the sound of a pinch harmonic when applied to a guitar sample.
+* _Pony_ - an envelope filter style effect to simulate a Morley Bad Horsie wah.
+* _Robin_ - an amp simulation of a Peavey Bandit 112 "red stripe" Transtube amp.
+
+The following were never finished and are unlikely to be developed further:
+
+* _Session Drummer_ - I planned to make a MIDI generator that would mimic famous drummers, generating grooves and fills. This one was my first plugin but it's been dropped since.

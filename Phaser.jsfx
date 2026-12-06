@@ -1,0 +1,123 @@
+desc:90 Style Phaser
+author: AI Assistant
+version: 1.0
+tags: modulation phaser guitar vintage
+
+slider1:0.25<0,1,0.001>Speed (Knob)
+slider2:1<0,1,1{Script (74 Vintage),Block (Modern)}>Circuit Mode
+slider3:0<0,1,1{Phase 90 (4-Stage),Phase 45 (2-Stage)}>Stages
+slider4:0.5<0,1,0.01>Mix (Dry/Wet)
+slider5:0<-12,12,0.1>Output Gain (dB)
+
+@init
+// Initialize LFO phase and all-pass filter states
+lfo_phase = 0;
+
+// 4 stages per channel (Left = 0..3, Right = 4..7)
+ap_x1_l = 0; ap_y1_l = 0;
+ap_x2_l = 0; ap_y2_l = 0;
+ap_x3_l = 0; ap_y3_l = 0;
+ap_x4_l = 0; ap_y4_l = 0;
+
+ap_x1_r = 0; ap_y1_r = 0;
+ap_x2_r = 0; ap_y2_r = 0;
+ap_x3_r = 0; ap_y3_r = 0;
+ap_x4_r = 0; ap_y4_r = 0;
+
+fb_l = 0;
+fb_r = 0;
+
+// Smooth parameter changes
+smooth_speed = slider1;
+smooth_mix = slider4;
+
+@slider
+mode_block = slider2; // 0 = Script (no feedback), 1 = Block (with feedback)
+mode_45 = slider3;    // 0 = 4-stage, 1 = 2-stage
+out_gain = 10 ^ (slider5 / 20);
+
+@block
+// Exponential taper matching the MXR 500k reverse-log Speed pot (~0.15 Hz to ~9 Hz)
+target_rate = 0.15 * ((60) ^ slider1);
+target_mix = slider4;
+
+// Feedback amount: Script has negligible feedback; Block adds mid-heavy resonance
+target_fb = mode_block ? 0.42 : 0.04;
+
+@sample
+// Parameter smoothing to prevent zipper noise
+smooth_rate += (target_rate - smooth_rate) * 0.001;
+smooth_mix += (target_mix - smooth_mix) * 0.002;
+smooth_fb += (target_fb - smooth_fb) * 0.002;
+
+// Advance LFO (0.0 to 1.0)
+lfo_phase += smooth_rate / srate;
+lfo_phase >= 1.0 ? lfo_phase -= 1.0;
+
+// Phase 90 uses a triangle LFO driving JFETs (which creates an asymmetric sweep)
+tri = lfo_phase < 0.5 ? (lfo_phase * 2.0) : (2.0 - lfo_phase * 2.0);
+// Exponential curve mimics JFET Vgs-to-resistance response
+mod = tri * tri;
+
+// Sweep range tuned to classic Phase 90 notch frequencies (~220 Hz to ~1.8 kHz)
+f_min = 220;
+f_max = 1850;
+freq = f_min + mod * (f_max - f_min);
+
+// Calculate 1st-order all-pass coefficient 'a'
+w0 = $pi * freq / srate;
+tan_w = tan(w0);
+a = (tan_w - 1.0) / (tan_w + 1.0);
+
+// --- LEFT CHANNEL ---
+in_l = spl0;
+// Soft saturation on feedback path for warm analog character
+x_l = in_l + (fb_l * smooth_fb);
+x_l = min(max(x_l, -2.0), 2.0); 
+
+// Stage 1
+y1_l = a * x_l + ap_x1_l - a * ap_y1_l;
+ap_x1_l = x_l; ap_y1_l = y1_l;
+
+// Stage 2
+y2_l = a * y1_l + ap_x2_l - a * ap_y2_l;
+ap_x2_l = y1_l; ap_y2_l = y2_l;
+
+// Stage 3
+y3_l = a * y2_l + ap_x3_l - a * ap_y3_l;
+ap_x3_l = y2_l; ap_y3_l = y3_l;
+
+// Stage 4
+y4_l = a * y3_l + ap_x4_l - a * ap_y4_l;
+ap_x4_l = y3_l; ap_y4_l = y4_l;
+
+wet_l = mode_45 ? y2_l : y4_l;
+fb_l = wet_l;
+
+// --- RIGHT CHANNEL ---
+in_r = spl1;
+x_r = in_r + (fb_r * smooth_fb);
+x_r = min(max(x_r, -2.0), 2.0);
+
+// Stage 1
+y1_r = a * x_r + ap_x1_r - a * ap_y1_r;
+ap_x1_r = x_r; ap_y1_r = y1_r;
+
+// Stage 2
+y2_r = a * y1_r + ap_x2_r - a * ap_y2_r;
+ap_x2_r = y1_r; ap_y2_r = y2_r;
+
+// Stage 3
+y3_r = a * y2_r + ap_x3_r - a * ap_y3_r;
+ap_x3_r = y2_r; ap_y3_r = y3_r;
+
+// Stage 4
+y4_r = a * y3_r + ap_x4_r - a * ap_y4_r;
+ap_x4_r = y3_r; ap_y4_r = y4_r;
+
+wet_r = mode_45 ? y2_r : y4_r;
+fb_r = wet_r;
+
+// Sum dry and phase-shifted signal (50/50 creates the classic deep notches)
+spl0 = (in_l * (1.0 - smooth_mix) + wet_l * smooth_mix) * out_gain;
+spl1 = (in_r * (1.0 - smooth_mix) + wet_r * smooth_mix) * out_gain;

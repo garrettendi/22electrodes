@@ -1,6 +1,6 @@
 desc:22electrodes Charlie Amp (Gain Channel)
 author: garrettendi, Google Gemini
-version:1.0.1
+version:1.0.2
 tags:guitar amp
 
 slider1:5.5<0,10,0.1>-Gain (ECC83 Cascaded)

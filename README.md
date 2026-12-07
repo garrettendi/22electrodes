@@ -1,7 +1,7 @@
 # 22electrodes JSFX plugins
 
 There were a number of plugins I wished to exist, that I could not find. Niche cases that I wanted to fulfil.
-So with the help of AI, I have started creating a nunber of JSFX plugins with the view to put them through Reapack at some point.
+So with the help of AI, I have started creating a nunber of JSFX plugins with the view to put them through ReaPack for others.
 
 ## To Install (via ReaPack)
 

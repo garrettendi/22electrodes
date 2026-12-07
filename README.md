@@ -3,6 +3,16 @@
 There were a number of plugins I wished to exist, that I could not find. Niche cases that I wanted to fulfil.
 So with the help of AI, I have started creating a nunber of JSFX plugins with the view to put them through Reapack at some point.
 
+## To Install (via ReaPack)
+
+Import the following repository in ReaPack and search for "22electrodes"
+
+```
+https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/index.xml
+```
+
+## The Plugins
+
 For now these are the usable, release-complete plugins (that may still be changed in the future):
 
 * _Charlie_ - an amp simulation based on the drive channels of the Trace Elliot Tramp Tube amp.

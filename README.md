@@ -35,7 +35,7 @@ The following were never finished and are unlikely to be developed further:
 
 ## Screenshots
 
-<img width="1105" height="439" alt="Charlie001" src="https://github.com/user-attachments/assets/a73c15a6-0c5a-4cb9-a62d-3d9eafb462d5" />
+<img width="1105" height="439" alt="Charlie002" src="https://github.com/user-attachments/assets/63a09e07-9ce0-4185-aac8-62a8322d2d2b" />
 
 ## Trademarks
 

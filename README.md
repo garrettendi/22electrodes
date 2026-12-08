@@ -23,7 +23,7 @@ Further development needed:
 * _Fine Wine_ - an amp simuation based on a Behringer Vintager GM110 amp.
 * _Krankenhaus_ - an amp simulation based on a Krank Krankenstein head.
 * _Metal Finish_ - a simulation of the Biyang Metal End pedal.
-* _Modelled Guitar_ - a start on a physically modelled electric guitar - very much a prototype.
+* _Mr Randy_ - a physically modelled electric guitar.
 * _Mr Strummer_ - an emulation of an acoustic guitar that strums or plucks.
 * _Pincher_ - an effect to create the sound of a pinch harmonic when applied to a guitar sample.
 * _Phaser_ - an emulation of an MXR Phase 90 phaser pedal.

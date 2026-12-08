@@ -1,15 +1,4 @@
-// Here is a complete, polyphonic JSFX physical modeling 
-// electric guitar synthesizer for REAPER.
-
-// It uses the Karplus-Strong algorithm with fractional 
-// delay interpolation for accurate pitch, a low-pass
-// damping filter for string stiffness/decay, a comb 
-// filter to simulate the exact physical placement of a
-// magnetic pickup along the string, and a biquad 
-// resonant filter to emulate the pickup's inductive peak
-//  and tone knob.
-
-desc:22electrodes Modelled Electric Guitar
+desc:22electrodes Mr Randy Electric Guitar Modeller
 author: garrettendi, Google Gemini
 version: 0.1
 tags: instrument synthesizer physical modeling guitar

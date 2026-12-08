@@ -4,7 +4,7 @@
   <!-- Effects -->
   <category name="Amps">
     <reapack name="Charlie.jsfx" type="effect" desc="22electrodes Charlie Amp (Gain Channel)">
-      <version name="1.0.2" author="Dale Hards" time="07-12-2026">
+      <version name="1.0.3" author="Dale Hards" time="08-12-2026">
         <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Charlie.jsfx</source>
       </version>
     </reapack>

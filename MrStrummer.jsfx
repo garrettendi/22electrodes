@@ -1,7 +1,11 @@
 desc:22electrodes Mr Strummer Acoustic & Classical Guitar Modeller
 author: garrettendi, Google Gemioni
-version: 0.1
+version: 0.2
 tags: instrument synthesis guitar acoustic classical
+
+in_pin:none
+out_pin:Left Output
+out_pin:Right Output
 
 slider1:0<0,3,1{Steel Dreadnought,Steel Parlor,Nylon Classical,12-String Acoustic}>Guitar Model
 slider2:0<0,1,1{Pluck (Polyphonic),Smart Strum (Chord Engine)}>Play Mode
@@ -19,25 +23,30 @@ slider9:0<-12,12,0.5>Master Gain (dB)
 MAX_DELAY = 2048;
 NUM_STRINGS = 12;
 
-// Memory layout offsets
-buf_base = 0;
-write_pos = NUM_STRINGS * MAX_DELAY;
-delay_len = write_pos + NUM_STRINGS;
-lp_state  = delay_len + NUM_STRINGS;
-ap_state  = lp_state + NUM_STRINGS;
-pick_lp   = ap_state + NUM_STRINGS;
-active    = pick_lp + NUM_STRINGS;
-env_amp   = active + NUM_STRINGS;
-strum_timer = env_amp + NUM_STRINGS;
+// Non-overlapping memory layout offsets
+buf_base    = 0;
+write_pos   = NUM_STRINGS * MAX_DELAY;
+delay_len   = write_pos + NUM_STRINGS;
+lp_state    = delay_len + NUM_STRINGS;
+ap_state    = lp_state + NUM_STRINGS;
+ap_coeff    = ap_state + NUM_STRINGS;
+prev_sample = ap_coeff + NUM_STRINGS;
+pick_lp     = prev_sample + NUM_STRINGS;
+active      = pick_lp + NUM_STRINGS;
+env_amp     = active + NUM_STRINGS;
+note_held_s = env_amp + NUM_STRINGS;
+strum_timer = note_held_s + NUM_STRINGS;
 strum_vel   = strum_timer + NUM_STRINGS;
-strum_freq  = strum_vel + NUM_STRINGS;
+strum_freq  = strum_vel + NUM_STRINGS; // Needs 18 slots (12 strings + 6 temp chord notes)
 
 // Chord detection & MIDI state
-held_notes = strum_freq + NUM_STRINGS; // 128 entries
-strum_triggered = 0;
+held_notes = strum_freq + 24; // 128 entries
 strum_dir_toggle = 0;
-last_note_time = 0;
-chord_window_samples = (0.035 * srate); // 35ms window to gather chord notes
+strum_pending = 0;
+strum_wait_counter = 0;
+last_strum_vel = 0;
+voice_rr = 0;
+chord_window_samples = max(1, floor(0.035 * srate)); // 35ms window to gather chord notes
 
 // Standard guitar open string MIDI notes (E2, A2, D3, G3, B3, E4)
 open_strings = held_notes + 128;
@@ -48,22 +57,30 @@ open_strings[3] = 55; // G3
 open_strings[4] = 59; // B3
 open_strings[5] = 64; // E4
 
-// Initialize arrays
+// Initialize string arrays
 i = 0;
 loop(NUM_STRINGS,
   write_pos[i] = 0;
   delay_len[i] = 100;
   lp_state[i] = 0;
   ap_state[i] = 0;
+  ap_coeff[i] = 0;
+  prev_sample[i] = 0;
   pick_lp[i] = 0;
   active[i] = 0;
   env_amp[i] = 0;
+  note_held_s[i] = 0;
   strum_timer[i] = -1;
   i += 1;
 );
 
-// Helper: Calculate Biquad Bandpass/Peaking coefficients for body resonance
-function calc_body_filters() (
+// Initialize biquad filter states
+x1_1 = x2_1 = y1_1 = y2_1 = 0;
+x1_2 = x2_2 = y1_2 = y2_2 = 0;
+x1_3 = x2_3 = y1_3 = y2_3 = 0;
+
+// Helper: Calculate Biquad Bandpass coefficients for body resonance
+function calc_body_filters() local(f0, q0, w0, alpha, a0_1, a0_2, a0_3) (
   // Body air cavity (~100 Hz)
   f0 = body_f1; q0 = 3.5;
   w0 = 2 * $pi * f0 / srate;
@@ -90,14 +107,14 @@ function calc_body_filters() (
 );
 
 // Helper: Excite a single string with filtered noise + pluck comb filter
-function excite_string(s_idx, freq, vel) local(exact_delay, int_delay, frac, buf_offset, n, noise, comb_delay, comb_idx, bright_coeff) (
-  exact_delay = srate / freq;
+function excite_string(s_idx, freq, vel) local(exact_delay, int_delay, frac, buf_offset, n, noise, comb_delay, bright_coeff) (
+  exact_delay = srate / max(freq, 20.0);
   exact_delay = min(max(exact_delay, 4), MAX_DELAY - 2);
   int_delay = floor(exact_delay);
   frac = exact_delay - int_delay;
 
   // Allpass tuning coefficient for fractional delay accuracy
-  ap_coeff[s_idx] = (1 - frac) / (1 + frac);
+  ap_coeff[s_idx] = (1.0 - frac) / (1.0 + frac);
   delay_len[s_idx] = int_delay;
 
   buf_offset = s_idx * MAX_DELAY;
@@ -107,14 +124,18 @@ function excite_string(s_idx, freq, vel) local(exact_delay, int_delay, frac, buf
   bright_coeff = 1.0 - (brightness * 0.75 + vel * 0.2);
   bright_coeff = min(max(bright_coeff, 0.05), 0.95);
 
+  // Reset string filter states before filling buffer
+  pick_lp[s_idx] = 0;
+  lp_state[s_idx] = 0;
+  ap_state[s_idx] = 0;
+  prev_sample[s_idx] = 0;
+
   // Fill delay line with shaped pluck burst
   n = 0;
   loop(int_delay,
-    // Mix white noise with a soft impulse for realistic pick attack
     noise = (rand(2.0) - 1.0) * vel;
     n < 12 ? noise += sin($pi * n / 12) * vel * 0.8;
 
-    // Lowpass filter the excitation based on pick hardness / nail vs flesh
     pick_lp[s_idx] = pick_lp[s_idx] * bright_coeff + noise * (1.0 - bright_coeff);
     buf_base[buf_offset + n] = pick_lp[s_idx];
     n += 1;
@@ -128,20 +149,16 @@ function excite_string(s_idx, freq, vel) local(exact_delay, int_delay, frac, buf
   );
 
   write_pos[s_idx] = 0;
-  lp_state[s_idx] = 0;
-  ap_state[s_idx] = 0;
   active[s_idx] = 1;
   env_amp[s_idx] = 1.0;
 );
 
 // Helper: Map held MIDI notes to 6 realistic guitar strings and schedule strum
-function trigger_chord_strum(vel) local(s, note_idx, best_note, found_count, temp_notes, k, dir, delay_step) (
-  // Collect all currently held MIDI notes
+function trigger_chord_strum(vel) local(s, note_idx, best_note, found_count, k, dir, delay_step, freq) (
   found_count = 0;
   note_idx = 0;
   loop(128,
     held_notes[note_idx] > 0 ? (
-      // Store valid notes in temporary slots at end of memory
       strum_freq[12 + found_count] = note_idx;
       found_count += 1;
     );
@@ -149,7 +166,6 @@ function trigger_chord_strum(vel) local(s, note_idx, best_note, found_count, tem
   );
 
   found_count > 0 ? (
-    // Determine strum direction
     dir = slider4;
     dir == 2 ? (
       dir = strum_dir_toggle;
@@ -158,24 +174,21 @@ function trigger_chord_strum(vel) local(s, note_idx, best_note, found_count, tem
 
     delay_step = (slider3 * 0.001 * srate) / 5.0;
 
-    // Assign notes across the 6 strings
     s = 0;
     loop(6,
-      // Pick note from held chord, spreading across octaves if fewer than 6 notes held
       k = s % found_count;
       best_note = strum_freq[12 + k];
-      
+
       // Shift octave to match natural string register
       while (best_note < open_strings[s] - 2) ( best_note += 12; );
       while (best_note > open_strings[s] + 14) ( best_note -= 12; );
 
       freq = 440.0 * pow(2.0, (best_note - 69.0) / 12.0);
-      
-      // Schedule string excitation
+
       strum_freq[s] = freq;
       strum_vel[s] = vel * (0.85 + rand(0.15));
       dir == 0 ? (
-        strum_timer[s] = floor(s * delay_step); // Downstroke (Low E to High E)
+        strum_timer[s] = floor(s * delay_step);       // Downstroke (Low E to High E)
       ) : (
         strum_timer[s] = floor((5 - s) * delay_step); // Upstroke (High E to Low E)
       );
@@ -202,7 +215,6 @@ master_gain = 10 ^ (slider9 / 20);
 
 is_12_string = (model == 3);
 
-// Configure acoustic characteristics per guitar model
 model == 0 ? ( // Steel Dreadnought (Deep bass, crisp highs)
   damping = 0.25 + (1.0 - sustain_base) * 0.35;
   body_f1 = 98; body_f2 = 205; body_f3 = 440;
@@ -238,19 +250,24 @@ while (midirecv(offset, msg1, msg2, msg3)) (
       // Polyphonic Pluck Mode: Round-robin through 6 main voices
       freq = 440.0 * pow(2.0, (note - 69.0) / 12.0);
       excite_string(voice_rr, freq, vel);
+      note_held_s[voice_rr] = note;
       is_12_string ? (
-        // Add octave string for lower notes, detuned unison for high notes
         pair_freq = (note < 60) ? freq * 2.0 : freq * 1.0018;
         excite_string(voice_rr + 6, pair_freq, vel * 0.75);
+        note_held_s[voice_rr + 6] = note;
       );
       voice_rr = (voice_rr + 1) % 6;
     ) : (
-      // Smart Strum Mode: Wait briefly to collect simultaneous chord notes
-      strum_pending = 1;
-      strum_wait_counter = chord_window_samples;
-      last_strum_vel = max(last_strum_vel, vel);
+      // Smart Strum Mode: Collect chord notes within window before strumming
+      strum_pending == 0 ? (
+        strum_pending = 1;
+        strum_wait_counter = chord_window_samples;
+        last_strum_vel = vel;
+      ) : (
+        last_strum_vel = max(last_strum_vel, vel);
+      );
     );
-  ) : 
+  ) :
   // Note Off
   (status == 0x80 || (status == 0x90 && msg3 == 0)) ? (
     held_notes[note] = 0;
@@ -270,7 +287,7 @@ strum_pending > 0 ? (
   );
 );
 
-// Process all 12 physical string waveguides
+// Process active physical string waveguides
 string_sum = 0;
 s = 0;
 num_active_strings = is_12_string ? 12 : 6;
@@ -299,8 +316,7 @@ loop(num_active_strings,
     prev_sample[s] = curr_sample;
     ap_state[s] = ap_out;
 
-    // Karplus-Strong String Loop Lowpass Filter (energy loss at bridge/nut)
-    // Higher frequencies decay faster than fundamental
+    // Karplus-Strong String Loop Lowpass Filter
     fb_gain = 0.992 + (sustain_base * 0.0072);
     filtered = (ap_out * (1.0 - damping) + lp_state[s] * damping) * fb_gain;
     lp_state[s] = filtered;
@@ -309,7 +325,17 @@ loop(num_active_strings,
     buf_base[buf_offset + pos] = filtered;
     write_pos[s] = (pos + 1) % MAX_DELAY;
 
-    string_sum += ap_out * 0.25;
+    // Gentle release envelope when key is released in Pluck mode
+    (play_mode == 0 && held_notes[note_held_s[s]] == 0) ? (
+      env_amp[s] *= 0.9996;
+    );
+
+    // Deactivate silent strings to save CPU
+    (env_amp[s] < 0.0005) ? (
+      active[s] = 0;
+    );
+
+    string_sum += ap_out * env_amp[s] * 0.35;
   );
   s += 1;
 );
@@ -318,3 +344,21 @@ loop(num_active_strings,
 b1 = b0_1 * string_sum + b1_1 * x1_1 + b2_1 * x2_1 - a1_1 * y1_1 - a2_1 * y2_1;
 x2_1 = x1_1; x1_1 = string_sum; y2_1 = y1_1; y1_1 = b1;
 
+b2 = b0_2 * string_sum + b1_2 * x1_2 + b2_2 * x2_2 - a1_2 * y1_2 - a2_2 * y2_2;
+x2_2 = x1_2; x1_2 = string_sum; y2_2 = y1_2; y1_2 = b2;
+
+b3 = b0_3 * string_sum + b1_3 * x1_3 + b2_3 * x2_3 - a1_3 * y1_3 - a2_3 * y2_3;
+x2_3 = x1_3; x1_3 = string_sum; y2_3 = y1_3; y1_3 = b3;
+
+body_out = (b1 + b2 + b3) * body_gain;
+
+// Blend direct string pickup/mic with resonant body
+out_mono = (string_sum * (1.0 - body_mix) + body_out * body_mix) * master_gain;
+
+// Subtle stereo spread between direct string clarity and body warmth
+out_l = (string_sum * (1.0 - body_mix * 0.85) + body_out * (body_mix * 1.15)) * master_gain;
+out_r = (string_sum * (1.0 - body_mix * 1.15) + body_out * (body_mix * 0.85)) * master_gain;
+
+// Soft safety saturation to prevent clipping on loud chords
+spl0 = out_l / (1.0 + abs(out_l) * 0.25);
+spl1 = out_r / (1.0 + abs(out_r) * 0.25);

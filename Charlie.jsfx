@@ -1,6 +1,6 @@
 desc:22electrodes Charlie Amp (Gain Channel)
 author: garrettendi, Google Gemini
-version:1.0.2
+version:1.0.3
 tags:guitar amp
 
 slider1:5.5<0,10,0.1>-Gain (ECC83 Cascaded)
@@ -357,11 +357,11 @@ local(scx, scy, sr, norm, ang, i, tick_ang, tx1, ty1, tx2, ty2, tip_x, tip_y, sh
   loop(11,
     tick_ang = (-135 + i * 27) * $pi / 180;
     (i == 0) ? (
-      // Hollow min dot like Trace Tramp faceplate
+      // Hollow min dot like faceplate
       gfx_set(0.86, 0.85, 0.80, 0.85);
       gfx_circle(scx + sin(tick_ang) * (sr + sx(10)), scy - cos(tick_ang) * (sr + sx(10)), sx(2.5), 0, 1);
     ) : (i == 10) ? (
-      // Solid max dot like Trace Tramp faceplate
+      // Solid max dot like faceplate
       gfx_set(0.90, 0.89, 0.84, 0.95);
       gfx_circle(scx + sin(tick_ang) * (sr + sx(10)), scy - cos(tick_ang) * (sr + sx(10)), sx(2.5), 1, 1);
     ) : (
@@ -592,7 +592,7 @@ gfx_x = sx(668); gfx_y = sy(32); gfx_drawstr("MASTER");
 // Distressed / bold cream-style model header on right section
 gfx_setfont(1, "Georgia", sx(20), 'b');
 gfx_set(0.93, 0.92, 0.86, 1);
-gfx_x = sx(848); gfx_y = sy(28); gfx_drawstr("Tramp");
+gfx_x = sx(848); gfx_y = sy(28); gfx_drawstr("Charlie");
 gfx_setfont(1, "Arial", sx(8.5), 'b');
 gfx_set(0.84, 0.77, 0.58, 1);
 gfx_x = sx(922); gfx_y = sy(38); gfx_drawstr("TUBE");

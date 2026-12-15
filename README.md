@@ -16,6 +16,7 @@ https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/index
 For now these are the usable, release-complete plugins (that may still be changed in the future):
 
 * _Charlie_ - an amp simulation based on the drive channels of the Trace Elliot Tramp Tube amp.
+* _Robin_ - an amp simulation of a Peavey Bandit 112 "red stripe" Transtube amp.
 
 Further development needed:
 
@@ -28,7 +29,6 @@ Further development needed:
 * _Pincher_ - an effect to create the sound of a pinch harmonic when applied to a guitar sample.
 * _Phaser_ - an emulation of an MXR Phase 90 phaser pedal.
 * _Pony_ - an envelope filter style effect to simulate a Morley Bad Horsie wah.
-* _Robin_ - an amp simulation of a Peavey Bandit 112 "red stripe" Transtube amp.
 
 The following were never finished and are unlikely to be developed further:
 

@@ -1,6 +1,6 @@
 desc:22electrodes Robin Amp Sim
-author: AI Assistant
-version: 1.2
+author: garrettendi, Google Gemini
+version: 1.0.0
 tags: guitar amp distortion clean overdrive transtube
 
 slider1:1<0,1,1{Clean,Lead (Drive)}>-Channel Select

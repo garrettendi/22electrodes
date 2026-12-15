@@ -3,16 +3,16 @@ author: AI Assistant
 version: 1.2
 tags: guitar amp distortion clean overdrive transtube
 
-slider1:1<0,1,1{Clean,Lead (Drive)}>Channel Select
-slider2:1<0,2,1{Vintage,Classic,Warm}>Clean Voicing Switch
-slider3:1<0,2,1{Vintage,High Gain,Modern}>Lead Voicing Switch
-slider4:5.5<0,10,0.1>Pre-Gain (Volume / Drive)
-slider5:5.0<0,10,0.1>Low (Bass)
-slider6:5.0<0,10,0.1>Mid
-slider7:5.0<0,10,0.1>High (Treble)
-slider8:7.5<0,10,0.1>T-Dynamics (Headroom %)
-slider9:5.0<0,10,0.1>Post-Gain (Output)
-slider10:1<0,1,1{Off (Use External IR),On (1x12 Sheffield Sim)}>Built-in Cab Sim
+slider1:1<0,1,1{Clean,Lead (Drive)}>-Channel Select
+slider2:1<0,2,1{Vintage,Classic,Warm}>-Clean Voicing Switch
+slider3:1<0,2,1{Vintage,High Gain,Modern}>-Lead Voicing Switch
+slider4:5.5<0,10,0.1>-Pre-Gain (Volume / Drive)
+slider5:5.0<0,10,0.1>-Low (Bass)
+slider6:5.0<0,10,0.1>-Mid
+slider7:5.0<0,10,0.1>-High (Treble)
+slider8:7.5<0,10,0.1>-T-Dynamics (Headroom %)
+slider9:5.0<0,10,0.1>-Post-Gain (Output)
+slider10:1<0,1,1{Off (Use External IR),On (1x12 Sheffield Sim)}>-Built-in Cab Sim
 
 @init
 // Helper functions for biquad filters
@@ -94,19 +94,82 @@ function biquad_highshelf(freq, q, db) local(A, w0, alpha, cosw, sqA, a0) (
   this.a2 = ((A + 1) - (A - 1)*cosw - sqA) / a0;
 );
 
-// TransTube asymmetric triode-style waveshaper with bias shift
+// Coupled 3rd-order passive 3-band Tone Stack (bilinear transform)
+function tonestack_init() (
+  this.x1 = this.x2 = this.x3 = 0;
+  this.y1 = this.y2 = this.y3 = 0;
+);
+
+function tonestack_proc(x) local(y) (
+  y = this.b0*x + this.b1*this.x1 + this.b2*this.x2 + this.b3*this.x3
+    - this.a1*this.y1 - this.a2*this.y2 - this.a3*this.y3;
+  this.x3 = this.x2; this.x2 = this.x1; this.x1 = x;
+  this.y3 = this.y2; this.y2 = this.y1; this.y1 = y;
+  y;
+);
+
+function tonestack_set(R1, R2, R3, R4, C1, C2, C3, bass_norm, mid_norm, treb_norm, makeup)
+local(Rb, Rm, t, b1, b2, b3, a1, a2, a3, K, K2, K3, A0) (
+  Rb = max(10, (bass_norm^2.4) * R3);
+  Rm = max(10, mid_norm * R4);
+  t  = treb_norm;
+
+  b1 = C1*(t*R2 + Rb + Rm) + C2*(Rb + Rm) + C3*Rm;
+  b2 = C1*C2*(t*R1*R2 + (R1 + R2)*(Rb + Rm))
+     + C1*C3*(t*R1*R2 + R1*Rb + (R1 + R2)*Rm + Rb*Rm)
+     + C2*C3*Rb*Rm;
+  b3 = C1*C2*C3*Rb*(t*R1*R2 + (R1 + R2)*Rm);
+
+  a1 = C1*(R2 + Rb + Rm) + C2*(R1 + Rb + Rm) + C3*(R1 + Rm);
+  a2 = C1*C2*(R1*R2 + (R1 + R2)*(Rb + Rm))
+     + C1*C3*(R1*R2 + R1*Rb + (R1 + R2)*Rm + Rb*Rm)
+     + C2*C3*Rb*(R1 + Rm);
+  a3 = C1*C2*C3*Rb*(R1*R2 + (R1 + R2)*Rm);
+
+  K = 2 * srate;
+  K2 = K * K;
+  K3 = K2 * K;
+  A0 = 1 + a1*K + a2*K2 + a3*K3;
+
+  this.b0 = makeup * (b1*K + b2*K2 + b3*K3) / A0;
+  this.b1 = makeup * (b1*K - b2*K2 - 3*b3*K3) / A0;
+  this.b2 = makeup * (-b1*K - b2*K2 + 3*b3*K3) / A0;
+  this.b3 = makeup * (-b1*K + b2*K2 - b3*K3) / A0;
+
+  this.a1 = (3 + a1*K - a2*K2 - 3*a3*K3) / A0;
+  this.a2 = (3 - a1*K - a2*K2 + 3*a3*K3) / A0;
+  this.a3 = (1 - a1*K + a2*K2 - a3*K3) / A0;
+);
+
+// Hyperbolic tangent waveshaper (EEL2 has no built-in tanh)
+function tanh(x) local(e2x) (
+  x >= 20 ? 1 : x <= -20 ? -1 : (
+    e2x = exp(2 * x);
+    (e2x - 1) / (e2x + 1);
+  );
+);
+
+// TransTube tight multi-stage waveshaper (controlled asymmetry to avoid fuzz sputter)
 function transtube_clip(x, drive, asym, hardness) local(y, pos, neg) (
   x *= drive;
-  this.bias = this.bias * 0.995 + abs(x) * 0.005 * asym;
+  this.bias = this.bias * 0.996 + abs(x) * 0.0012 * asym;
   x -= this.bias;
-  
+
   x >= 0 ? (
-    pos = x * (1.0 + asym * 0.4);
+    pos = x * (1.0 + asym * 0.25);
     y = pos / pow(1.0 + pow(abs(pos), hardness), 1.0 / hardness);
   ) : (
-    neg = x * (1.0 - asym * 0.25);
-    y = neg / pow(1.0 + pow(abs(neg), hardness * 1.15), 1.0 / (hardness * 1.15));
+    neg = x * (1.0 - asym * 0.15);
+    y = neg / pow(1.0 + pow(abs(neg), hardness * 1.05), 1.0 / (hardness * 1.05));
   );
+  this.dc = this.dc * 0.999 + y * 0.001;
+  y - this.dc;
+);
+
+// CR8/CR9 silicon diode clipper between Q7/Q8 and Q9/Q10 (tight metal asymmetry)
+function cr8_cr9_clip(x, drive) local(y) (
+  x *= drive;
+  y = x >= 0 ? (0.92 * tanh(x / 0.92)) : (0.82 * tanh(x / 0.82));
   this.dc = this.dc * 0.999 + y * 0.001;
   y - this.dc;
 );
@@ -115,138 +178,244 @@ function update_dsp() (
   channel = slider1;
   clean_mode = slider2;
   lead_mode = slider3;
+  b_norm = slider5 / 10;
+  m_norm = slider6 / 10;
+  h_norm = slider7 / 10;
 
   channel == 0 ? (
-    pre_gain = 10 ^ ((slider4 * 1.8 - 6) / 20);
-    post_gain = (slider9 / 10) ^ 1.6 * 1.15;
-    
+    // Clean Channel: Q1/Q2 -> VR1 (+SW2 bright treble bleed) -> Q3/Q4 -> SW3 Passive Tone Stack
+    in_hp.biquad_hp(55, 0.707);
+    pre_gain = 10 ^ ((slider4 * 2.0 - 2.0) / 20);
+    post_gain = (slider9 / 10) ^ 1.6 * 0.95;
+    bright_db = max(0, (1.0 - slider4 / 10) * 3.5);
+    clean_bright.biquad_highshelf(3200, 0.75, bright_db);
+
     clean_mode == 0 ? (
-      in_hp.biquad_hp(70, 0.707);
-      voice_notch.biquad_peak(500, 0.9, -4.5);
-      voice_shelf.biquad_highshelf(3200, 0.707, 4.0);
-      clean_drive = 1.15;
-      asym_amt = 0.20;
-      clip_hardness = 1.4;
-    ) : clean_mode == 1 ? (
-      in_hp.biquad_hp(65, 0.707);
-      voice_notch.biquad_peak(550, 0.8, -1.0);
-      voice_shelf.biquad_highshelf(3500, 0.707, 1.5);
-      clean_drive = 1.1;
-      asym_amt = 0.15;
-      clip_hardness = 1.35;
-    ) : (
-      in_hp.biquad_hp(60, 0.707);
-      voice_notch.biquad_peak(420, 0.85, 2.5);
-      voice_shelf.biquad_highshelf(2400, 0.707, -4.5);
-      clean_drive = 1.25;
+      // Clean Vintage (SW3): glassy mid scoop & sparkling chime
+      ts.tonestack_set(100000, 250000, 250000, 25000, 0.00000000025, 0.000000100, 0.000000047, b_norm, m_norm, h_norm, 3.2);
+      voice_low.biquad_lowshelf(115, 0.85, 2.0);
+      voice_notch.biquad_peak(500, 0.85, 0);
+      voice_chime.biquad_peak(3600, 0.95, 5.5);
+      voice_shelf.biquad_highshelf(5200, 0.707, 2.0);
+      clean_drive = 2.0;
       asym_amt = 0.25;
+      clip_hardness = 1.5;
+    ) : clean_mode == 1 ? (
+      // Clean Classic (SW3): Red Stripe balanced studio chime
+      ts.tonestack_set(56000, 250000, 500000, 25000, 0.00000000047, 0.000000047, 0.000000022, b_norm, m_norm, h_norm, 2.1);
+      voice_low.biquad_lowshelf(115, 0.85, 2.0);
+      voice_notch.biquad_peak(500, 0.85, 0);
+      voice_chime.biquad_peak(3400, 0.95, 4.5);
+      voice_shelf.biquad_highshelf(5200, 0.707, 1.5);
+      clean_drive = 1.85;
+      asym_amt = 0.20;
       clip_hardness = 1.45;
-    );
-  ) : (
-    pre_gain = 10 ^ ((slider4 * 3.4 - 6) / 20);
-    post_gain = (slider9 / 10) ^ 1.8 * 0.75;
-    voice_shelf.biquad_highshelf(3000, 0.707, 0);
-    
-    lead_mode == 0 ? (
-      in_hp.biquad_hp(75, 0.707);
-      inter_hp.biquad_hp(110, 0.707);
-      inter_lp.biquad_lp(4200, 0.707);
-      voice_notch.biquad_peak(650, 1.0, 2.0);
-      stage1_drive = 1.6;
-      stage2_drive = 2.2;
-      stage3_drive = 1.8;
-      clip_hardness = 1.6;
-      asym_amt = 0.45;
-    ) : lead_mode == 1 ? (
-      in_hp.biquad_hp(115, 0.707);
-      inter_hp.biquad_hp(165, 0.75);
-      inter_lp.biquad_lp(5200, 0.707);
-      voice_notch.biquad_peak(750, 1.1, -1.5);
-      stage1_drive = 2.4;
-      stage2_drive = 3.5;
-      stage3_drive = 2.8;
-      clip_hardness = 2.1;
-      asym_amt = 0.55;
     ) : (
-      in_hp.biquad_hp(145, 0.8);
-      inter_hp.biquad_hp(210, 0.8);
-      inter_lp.biquad_lp(6000, 0.707);
-      voice_notch.biquad_peak(720, 1.35, -7.5);
-      stage1_drive = 3.2;
-      stage2_drive = 4.6;
-      stage3_drive = 3.8;
-      clip_hardness = 2.5;
-      asym_amt = 0.65;
+      // Clean Warm (SW3): warm body with retained string chime
+      ts.tonestack_set(33000, 250000, 500000, 50000, 0.00000000068, 0.000000047, 0.000000047, b_norm, m_norm, h_norm, 1.8);
+      voice_low.biquad_lowshelf(120, 0.85, 2.8);
+      voice_notch.biquad_peak(500, 0.85, 0);
+      voice_chime.biquad_peak(3000, 0.90, 2.2);
+      voice_shelf.biquad_highshelf(4800, 0.707, -2.5);
+      clean_drive = 2.2;
+      asym_amt = 0.26;
+      clip_hardness = 1.6;
     );
+    eq_low.biquad_lowshelf(105, 0.85, (slider5 - 5.0) * 1.8);
+    eq_mid.biquad_peak(680, 0.95, (slider6 - 5.0) * 2.0);
+    eq_high.biquad_highshelf(2700, 0.80, (slider7 - 5.0) * 1.8);
+  ) : (
+    // Lead Channel: Tight pre-clipping shaping -> 4 cascaded metal stages + interstage filtering -> Surgical EQ
+    post_gain = (slider9 / 10) ^ 1.8 * 0.95;
+
+    lead_mode == 0 ? (
+      // Lead Vintage: tight, punchy classic rock / NWOBHM crunch
+      pre_gain = 10 ^ ((slider4 * 4.0 - 3.0) / 20);
+      in_hp.biquad_hp(105, 0.75);
+      pre_attack.biquad_peak(1300, 0.85, 2.5);
+      inter_hp.biquad_hp(125, 0.75);
+      inter_lp.biquad_lp(4500, 0.75);
+      post_lp.biquad_lp(5800, 0.75);
+      voice_low.biquad_lowshelf(105, 0.85, 1.5);
+      voice_notch.biquad_peak(680, 0.95, 1.0);
+      voice_chime.biquad_peak(2700, 0.90, 1.5);
+      voice_shelf.biquad_highshelf(4000, 0.75, 0);
+      stage1_drive = 2.4;
+      stage2_drive = 3.0;
+      diode_drive = 1.6;
+      stage3_drive = 2.5;
+      stage4_drive = 1.0;
+      clip_hardness = 2.2;
+      asym_amt = 0.16;
+    ) : lead_mode == 1 ? (
+      // Lead High Gain: Hot-rodded JCM800 style (forward British upper-mid roar & crunch)
+      pre_gain = 10 ^ ((slider4 * 4.4 - 0.5) / 20);
+      in_hp.biquad_hp(95, 0.75);
+      pre_attack.biquad_peak(1150, 0.85, 3.5);
+      inter_hp.biquad_hp(120, 0.75);
+      inter_lp.biquad_lp(4800, 0.75);
+      post_lp.biquad_lp(5600, 0.80);
+      voice_low.biquad_lowshelf(120, 0.85, 1.5);
+      voice_notch.biquad_peak(850, 0.85, 3.5);
+      voice_chime.biquad_peak(2150, 0.85, 3.2);
+      voice_shelf.biquad_highshelf(3800, 0.75, 1.5);
+      stage1_drive = 3.2;
+      stage2_drive = 4.0;
+      diode_drive = 2.2;
+      stage3_drive = 3.4;
+      stage4_drive = 2.6;
+      clip_hardness = 2.4;
+      asym_amt = 0.22;
+    ) : (
+      // Lead Modern: Tight, aggressively scooped Metallica / Megadeth thrash metal
+      pre_gain = 10 ^ ((slider4 * 4.6 + 1.0) / 20);
+      in_hp.biquad_hp(165, 0.85);
+      pre_attack.biquad_peak(1400, 0.90, 5.5);
+      inter_hp.biquad_hp(190, 0.85);
+      inter_lp.biquad_lp(5500, 0.75);
+      post_lp.biquad_lp(5800, 0.80);
+      voice_low.biquad_lowshelf(95, 0.85, 4.5);
+      voice_notch.biquad_peak(680, 0.95, -10.0);
+      voice_chime.biquad_peak(2500, 0.95, 4.0);
+      voice_shelf.biquad_highshelf(4200, 0.75, 1.5);
+      stage1_drive = 3.8;
+      stage2_drive = 4.8;
+      diode_drive = 2.6;
+      stage3_drive = 4.0;
+      stage4_drive = 3.4;
+      clip_hardness = 3.1;
+      asym_amt = 0.12;
+    );
+
+    // Wide-authority post-clipping 3-band EQ (+/- 13 to 15 dB)
+    eq_low.biquad_lowshelf(105, 0.85, (slider5 - 5.0) * 2.6);
+    eq_mid.biquad_peak(680, 0.95, (slider6 - 5.0) * 3.0);
+    eq_high.biquad_highshelf(2600, 0.80, (slider7 - 5.0) * 2.6);
   );
 
-  low_db = (slider5 - 5.0) * 2.4;
-  mid_db = (slider6 - 5.0) * 2.6;
-  high_db = (slider7 - 5.0) * 2.6;
+  // Power Amp T-Dynamics: clean headroom at higher settings, smooth sag at low settings (no post-EQ fuzz)
+  tdyn_ceiling = 0.55 + (slider8 / 10) * 1.25;
+  tdyn_sag_amt = (1.0 - slider8 / 10) * 0.45 + 0.05;
+  pwr_att = 1 - exp(-1 / (0.012 * srate));
+  pwr_rel = 1 - exp(-1 / (0.110 * srate));
 
-  eq_low.biquad_lowshelf(110, 0.75, low_db);
-  eq_mid.biquad_peak(680, 1.1, mid_db);
-  eq_high.biquad_highshelf(2600, 0.75, high_db);
+  pwr_res.biquad_peak(100, 1.4, 2.0);
+  pwr_pres.biquad_highshelf(3200, 0.75, 1.2);
 
-  tdyn_ceiling = 0.22 + (slider8 / 10) * 0.78;
+  // 24 dB/oct 1x12 Sheffield 1230 Speaker / Cab Sim (eliminates top-end buzz)
+  cab_hp.biquad_hp(85, 0.85);
+  cab_res.biquad_peak(108, 1.6, 3.0);
+  cab_box.biquad_peak(230, 1.2, -2.5);
+  cab_fizz.biquad_peak(3700, 1.3, -5.0);
+  cab_lp1.biquad_lp(4600, 0.75);
+  cab_lp2.biquad_lp(5100, 0.85);
 );
 
-// Initialize filter instances
+// Initialize filter & waveshaper instances
 in_hp.biquad_init();
+clean_bright.biquad_init();
+pre_attack.biquad_init();
 inter_lp.biquad_init();
 inter_hp.biquad_init();
+post_lp.biquad_init();
+voice_low.biquad_init();
 voice_notch.biquad_init();
+voice_chime.biquad_init();
 voice_shelf.biquad_init();
 eq_low.biquad_init();
 eq_mid.biquad_init();
 eq_high.biquad_init();
+ts.tonestack_init();
+pwr_res.biquad_init();
+pwr_pres.biquad_init();
 cab_hp.biquad_init();
-cab_lp.biquad_init();
+cab_box.biquad_init();
+cab_lp1.biquad_init();
+cab_lp2.biquad_init();
 cab_res.biquad_init();
 cab_fizz.biquad_init();
 
-cab_hp.biquad_hp(85, 0.85);
-cab_res.biquad_peak(115, 1.8, 3.5);
-cab_fizz.biquad_peak(3600, 1.2, -4.5);
-cab_lp.biquad_lp(4800, 0.9);
+q12.bias = q12.dc = 0;
+c1.bias = c1.dc = 0;
+s1.bias = s1.dc = 0;
+s2.bias = s2.dc = 0;
+cr.dc = 0;
+s3.bias = s3.dc = 0;
+s4.bias = s4.dc = 0;
+pwr_env = 0;
 
 active_knob = -1;
 last_click_time = 0;
+last_clicked_id = -1;
+last_mouse_cap = 0;
 update_dsp();
 
 @slider
 update_dsp();
 
 @sample
+// Shared Q1/Q2 input buffer stage
 in = (spl0 + spl1) * 0.5;
-s = in_hp.biquad_process(in) * pre_gain;
+s = in_hp.biquad_process(in);
+s = q12.transtube_clip(s, 1.05, 0.10, 1.35) * pre_gain;
 
 channel == 0 ? (
+  // Clean Channel: Bright treble-bleed + Q3/Q4 pair + SW3 Passive Tone Stack + 3-Band EQ
+  s = clean_bright.biquad_process(s);
   s = c1.transtube_clip(s, clean_drive, asym_amt, clip_hardness);
-  s = voice_notch.biquad_process(s);
+  s = ts.tonestack_proc(s);
+  s = voice_low.biquad_process(s);
+  s = voice_chime.biquad_process(s);
   s = voice_shelf.biquad_process(s);
+  s = eq_low.biquad_process(s);
+  s = eq_mid.biquad_process(s);
+  s = eq_high.biquad_process(s);
+  s *= 0.70;
 ) : (
+  // Lead Channel: Pre-attack shaping -> 4 cascaded metal stages + interstage filters -> Surgical EQ
+  s = pre_attack.biquad_process(s);
+
   s = s1.transtube_clip(s, stage1_drive, asym_amt, clip_hardness);
   s = inter_hp.biquad_process(s);
-  
-  s = s2.transtube_clip(s, stage2_drive, asym_amt * 0.9, clip_hardness);
+
+  s = s2.transtube_clip(s, stage2_drive, asym_amt, clip_hardness);
   s = inter_lp.biquad_process(s);
-  
-  s = s3.transtube_clip(s, stage3_drive, asym_amt * 0.8, clip_hardness * 1.1);
+  s = cr.cr8_cr9_clip(s, diode_drive);
+
+  s = s3.transtube_clip(s, stage3_drive, asym_amt, clip_hardness);
+  lead_mode >= 1 ? (
+    s = s4.transtube_clip(s, stage4_drive, asym_amt, clip_hardness);
+  );
+  s = post_lp.biquad_process(s);
+
+  // Post-distortion tone shaping & high-authority 3-band EQ (never re-clipped into fuzz)
+  s = voice_low.biquad_process(s);
   s = voice_notch.biquad_process(s);
+  s = voice_chime.biquad_process(s);
+  s = voice_shelf.biquad_process(s);
+  s = eq_low.biquad_process(s);
+  s = eq_mid.biquad_process(s);
+  s = eq_high.biquad_process(s);
+  s *= 0.35;
 );
 
-s = eq_low.biquad_process(s);
-s = eq_mid.biquad_process(s);
-s = eq_high.biquad_process(s);
+// Power Amp T-Dynamics: symmetrical smooth sag & peak compression (preserves EQ curve)
+pwr_abs = abs(s);
+pwr_env += (pwr_abs > pwr_env ? pwr_att : pwr_rel) * (pwr_abs - pwr_env);
+dyn_ceil = tdyn_ceiling / (1.0 + pwr_env * tdyn_sag_amt);
+s = dyn_ceil * tanh(s / dyn_ceil);
 
-s = tdyn_ceiling * tanh(s / tdyn_ceiling);
+// Current-feedback speaker resonance & presence
+s = pwr_res.biquad_process(s);
+s = pwr_pres.biquad_process(s);
 
 slider10 == 1 ? (
   s = cab_hp.biquad_process(s);
   s = cab_res.biquad_process(s);
+  s = cab_box.biquad_process(s);
   s = cab_fizz.biquad_process(s);
-  s = cab_lp.biquad_process(s);
+  s = cab_lp1.biquad_process(s);
+  s = cab_lp2.biquad_process(s);
 );
 
 out = s * post_gain;
@@ -261,18 +430,22 @@ scale = max(scale, 0.6);
 function sx(v) ( v * scale; );
 function sy(v) ( v * scale; );
 
+function set_slider(id, val) (
+  slider(id) = val;
+  slider_automate(1 << (id - 1));
+  update_dsp();
+);
+
 // Helper to draw rotary knob with ticks and value readout
-function draw_knob(id, cx, cy, r, val, label) local(ang, i, tick_ang, tx1, ty1, tx2, ty2, px, py, str, sw, sh, is_hover) (
+function draw_knob(id, cx, cy, r, val, def_val, label) local(ang, i, tick_ang, tx1, ty1, tx2, ty2, px, py, sw, sh, is_hover, step_amt, nv) (
   cx = sx(cx); cy = sy(cy); r = sx(r);
   
-  // Mouse interaction check
+  // Mouse interaction check (click, double-click reset, mouse wheel)
   is_hover = (sqrt((mouse_x - cx)^2 + (mouse_y - cy)^2) <= r * 1.25);
   (mouse_cap & 1) && !(last_mouse_cap & 1) && is_hover ? (
     (time_precise() - last_click_time < 0.3) && (last_clicked_id == id) ? (
-      // Double click resets to 5.0
-      slider(id) = 5.0;
-      slider_automate(slider(id));
-      update_dsp();
+      set_slider(id, def_val);
+      active_knob = -1;
     ) : (
       active_knob = id;
       drag_start_y = mouse_y;
@@ -280,6 +453,12 @@ function draw_knob(id, cx, cy, r, val, label) local(ang, i, tick_ang, tx1, ty1, 
     );
     last_click_time = time_precise();
     last_clicked_id = id;
+  );
+
+  is_hover && (mouse_wheel != 0) ? (
+    step_amt = (mouse_cap & 8) ? 0.1 : 0.5;
+    nv = max(0, min(10, val + (mouse_wheel > 0 ? step_amt : -step_amt)));
+    set_slider(id, floor(nv * 10 + 0.5) / 10);
   );
 
   // Dial tick marks (0 to 10)
@@ -327,11 +506,11 @@ function draw_knob(id, cx, cy, r, val, label) local(ang, i, tick_ang, tx1, ty1, 
   // Numeric value below knob
   gfx_setfont(1, "Arial", sx(11), 0);
   gfx_set(0.75, 0.78, 0.82, 1);
-  sprintf(str, "%.1f", val);
-  gfx_measurestr(str, sw, sh);
+  sprintf(#str, "%.1f", val);
+  gfx_measurestr(#str, sw, sh);
   gfx_x = cx - sw * 0.5;
   gfx_y = cy + r + sy(11);
-  gfx_drawstr(str);
+  gfx_drawstr(#str);
 );
 
 // Helper for 3-way vertical rocker/slide switch
@@ -340,9 +519,7 @@ function draw_3way_switch(id, x, y, w, h, val, title, opt0, opt1, opt2, is_activ
 
   // Mouse click to cycle 0 -> 1 -> 2
   (mouse_cap & 1) && !(last_mouse_cap & 1) && (mouse_x >= mx - sx(10)) && (mouse_x <= mx + mw + sx(45)) && (mouse_y >= my - sy(18)) && (mouse_y <= my + mh + sy(8)) ? (
-    slider(id) = (val + 1) % 3;
-    slider_automate(slider(id));
-    update_dsp();
+    set_slider(id, (val + 1) % 3);
   );
 
   // Title
@@ -381,9 +558,7 @@ function draw_2way_switch(id, x, y, w, h, val, title, opt0, opt1) local(mx, my, 
   mx = sx(x); my = sy(y); mw = sx(w); mh = sy(h);
 
   (mouse_cap & 1) && !(last_mouse_cap & 1) && (mouse_x >= mx) && (mouse_x <= mx + mw) && (mouse_y >= my - sy(18)) && (mouse_y <= my + mh) ? (
-    slider(id) = 1 - val;
-    slider_automate(slider(id));
-    update_dsp();
+    set_slider(id, val == 0 ? 1 : 0);
   );
 
   gfx_setfont(1, "Arial", sx(11), 'b');
@@ -423,9 +598,7 @@ active_knob >= 0 ? (
     sens = (mouse_cap & 8) ? 0.015 : 0.065; // Hold Shift for fine control
     new_val = drag_start_val + (drag_start_y - mouse_y) * sens;
     new_val = max(0, min(10, new_val));
-    slider(active_knob) = floor(new_val * 10 + 0.5) / 10;
-    slider_automate(slider(active_knob));
-    update_dsp();
+    set_slider(active_knob, floor(new_val * 10 + 0.5) / 10);
   ) : (
     active_knob = -1;
   );
@@ -510,12 +683,12 @@ gfx_set(0.45, 0.47, 0.50, 0.5);
 gfx_line(sx(335), sy(72), sx(335), sy(205));
 
 // 3. Rotary Knobs
-draw_knob(4, 385, 138, 25, slider4, "PRE-GAIN");
-draw_knob(5, 465, 138, 25, slider5, "LOW");
-draw_knob(6, 540, 138, 25, slider6, "MID");
-draw_knob(7, 615, 138, 25, slider7, "HIGH");
-draw_knob(8, 695, 138, 25, slider8, "T-DYNAMICS");
-draw_knob(9, 770, 138, 25, slider9, "POST-GAIN");
+draw_knob(4, 385, 138, 25, slider4, 5.5, "PRE-GAIN");
+draw_knob(5, 465, 138, 25, slider5, 5.0, "LOW");
+draw_knob(6, 540, 138, 25, slider6, 5.0, "MID");
+draw_knob(7, 615, 138, 25, slider7, 5.0, "HIGH");
+draw_knob(8, 695, 138, 25, slider8, 7.5, "T-DYNAMICS");
+draw_knob(9, 770, 138, 25, slider9, 5.0, "POST-GAIN");
 
 // 4. Built-in 1x12 Sheffield Cab Sim Toggle (Bottom Left)
 draw_2way_switch(10, 35, 168, 92, 26, slider10, "1x12 CAB SIM", "BYPASS", "ACTIVE");
@@ -527,3 +700,4 @@ gfx_x = sx(28); gfx_y = sy(240);
 gfx_drawstr("SOLID STATE TRANS EMULATION  |  DOUBLE-CLICK KNOB TO RESET  |  SHIFT+DRAG FOR FINE TUNE");
 
 last_mouse_cap = mouse_cap;
+mouse_wheel = 0;

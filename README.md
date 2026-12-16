@@ -38,7 +38,7 @@ The following were never finished and are unlikely to be developed further:
 
 <img width="1105" height="439" alt="Charlie002" src="https://github.com/user-attachments/assets/63a09e07-9ce0-4185-aac8-62a8322d2d2b" />
 
-<img width="944" height="387" alt="Robin001" src="https://github.com/user-attachments/assets/c655f339-8cde-4528-9bbb-2cc47bfcfc55" />
+<img width="1264" height="500" alt="Robin002" src="https://github.com/user-attachments/assets/cf9fb375-7e49-44d3-b7a5-114833917ea7" />
 
 ## Trademarks
 

@@ -9,7 +9,7 @@
       </version>
     </reapack>
     <reapack name="Robin.jsfx" type="effect" desc="22electrodes Robin Amp Sim">
-      <version name="1.0.0" author="Dale Hards" time="15-12-2026">
+      <version name="1.1.0" author="Dale Hards" time="16-12-2026">
         <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Robin.jsfx</source>
       </version>
     </reapack>

@@ -34,12 +34,6 @@ The following were never finished and are unlikely to be developed further:
 
 * _Session Drummer_ - I planned to make a MIDI generator that would mimic famous drummers, generating grooves and fills. This one was my first plugin but it's been dropped since.
 
-## Screenshots
-
-<img width="1105" height="439" alt="Charlie002" src="https://github.com/user-attachments/assets/63a09e07-9ce0-4185-aac8-62a8322d2d2b" />
-
-<img width="1264" height="500" alt="Robin002" src="https://github.com/user-attachments/assets/cf9fb375-7e49-44d3-b7a5-114833917ea7" />
-
 ## Trademarks
 
 All product names, brands, and trademarks mentioned in this project are the property of their respective owners. Their use in this project is for identification and reference purposes only and does not imply endorsement or affiliation.

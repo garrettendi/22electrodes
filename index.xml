@@ -4,12 +4,12 @@
   <!-- Effects -->
   <category name="Amps">
     <reapack name="Charlie.jsfx" type="effect" desc="22electrodes Charlie Amp (Gain Channel)">
-      <version name="1.0.3" author="Dale Hards" time="08-12-2026">
+      <version name="1.1.0" author="Dale Hards" time="17-12-2026">
         <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Charlie.jsfx</source>
       </version>
     </reapack>
     <reapack name="Robin.jsfx" type="effect" desc="22electrodes Robin Amp Sim">
-      <version name="1.1.0" author="Dale Hards" time="16-12-2026">
+      <version name="1.2.0" author="Dale Hards" time="17-12-2026">
         <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Robin.jsfx</source>
       </version>
     </reapack>

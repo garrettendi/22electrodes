@@ -1,16 +1,25 @@
 <?xml version="1.0" encoding="utf-8"?>
 <index version="1.0" name="22electrodes">
 
-  <!-- Effects -->
+  <!-- Amps -->
   <category name="Amps">
     <reapack name="Charlie.jsfx" type="effect" desc="22electrodes Charlie Amp (Gain Channel)">
-      <version name="1.1.0" author="Dale Hards" time="17-12-2026">
+      <version name="2.0.0" author="Dale Hards" time="17-12-2026">
         <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Charlie.jsfx</source>
       </version>
     </reapack>
     <reapack name="Robin.jsfx" type="effect" desc="22electrodes Robin Amp Sim">
-      <version name="1.2.0" author="Dale Hards" time="17-12-2026">
+      <version name="2.0.0" author="Dale Hards" time="17-12-2026">
         <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Robin.jsfx</source>
+      </version>
+    </reapack>
+  </category>
+
+  <!-- Effects -->
+  <category name="Effects">
+    <reapack name="Pincher.jsfx" type="effect" desc="22electrodes Pinch Harmonic Simulator">
+      <version name="1.0.0" author="Dale Hards" time="17-12-2026">
+        <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Pincher.jsfx</source>
       </version>
     </reapack>
   </category>

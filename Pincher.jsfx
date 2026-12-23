@@ -1,130 +1,621 @@
-desc:22electrodes Pinch Harmonic Simulator (DI Guitar)
+desc:22electrodes Pinch Harmonic Simulator
 author: garrettendi, Google Gemini
-version:0.1
+version: 1.0.0
 tags: guitar harmonic distortion filter
 
 // Sliders (Automate slider1 via MIDI CC or envelope to act as your momentary button)
-slider1:0<0,1,1{Bypass (Clean),ENGAGE PINCH}>Engage Pinch Harmonic
-slider2:4<2,7,1{2nd (Octave),3rd (Octave + 5th),4th (2 Octaves),5th (2 Oct + Maj 3rd),6th (2 Oct + 5th),7th (Squeal)}>Target Harmonic
-slider3:65<0,100,1>Harmonic Focus / Resonance (%)
-slider4:24<0,48,1>Pre-Amp Squeeze / Gain (dB)
-slider5:6<0,15,0.5>Output Level (dB)
+slider1:0<0,1,1{Bypass (Clean),ENGAGE PINCH}>-Engage Pinch Harmonic
+slider2:4<2,7,1{2nd (Octave),3rd (Octave + 5th),4th (2 Octaves),5th (2 Oct + Maj 3rd),6th (2 Oct + 5th),7th (Squeal)}>-Target Harmonic
+slider3:65<0,100,1>-Harmonic Focus / Resonance (%)
+slider4:24<0,48,1>-Pre-Amp Squeeze / Gain (dB)
+slider5:3<-12,15,0.5>-Wet Output Level (dB)
+slider6:85<0,100,1>-Wet / Dry Balance (% Wet)
 
 @init
-// Filter state variables
-n_x1 = n_x2 = n_y1 = n_y2 = 0;
-b_x1 = b_x2 = b_y1 = b_y2 = 0;
-p_x1 = p_x2 = p_y1 = p_y2 = 0;
-lp_y1 = 0;
+// Cytomic TPT State-Variable Filter (unconditionally stable under frequency modulation)
+function svf_init() (
+  this.ic1eq = this.ic2eq = 0;
+  this.g = this.k = this.a1 = this.a2 = this.a3 = 0;
+);
 
-// Pitch tracking variables
-prev_sample = 0;
-samples_since_zc = 0;
-detected_freq = 110; // Default A2
+function svf_set(freq, q) local(fc) (
+  fc = max(20, min(freq, srate * 0.42));
+  this.g = tan($pi * fc / srate);
+  this.k = 1 / max(0.5, q);
+  this.a1 = 1 / (1 + this.g * (this.g + this.k));
+  this.a2 = this.g * this.a1;
+  this.a3 = this.g * this.a2;
+);
+
+function svf_proc(v0) local(v1, v2, v3) (
+  v3 = v0 - this.ic2eq;
+  v1 = this.a1 * this.ic1eq + this.a2 * v3;
+  v2 = this.ic2eq + this.a2 * this.ic1eq + this.a3 * v3;
+  this.ic1eq = 2 * v1 - this.ic1eq;
+  this.ic2eq = 2 * v2 - this.ic2eq;
+  this.lp = v2;
+  this.bp = v1 * this.k; // Unity gain at center frequency regardless of Q
+  this.hp = v0 - this.k * v1 - v2;
+  this.notch = v0 - this.k * v1;
+);
+
+// Biquad high-shelf helper for output presence
+function shelf_set(freq, db) local(A, w0, cosw, sinw, alpha, sqA, a0) (
+  A = 10 ^ (db / 40);
+  w0 = 2 * $pi * freq / srate;
+  cosw = cos(w0); sinw = sin(w0);
+  alpha = sinw / 1.4142;
+  sqA = 2 * sqrt(A) * alpha;
+  a0 = (A + 1) - (A - 1) * cosw + sqA;
+  this.b0 = (A * ((A + 1) + (A - 1) * cosw + sqA)) / a0;
+  this.b1 = (-2 * A * ((A - 1) + (A + 1) * cosw)) / a0;
+  this.b2 = (A * ((A + 1) + (A - 1) * cosw - sqA)) / a0;
+  this.a1 = (2 * ((A - 1) - (A + 1) * cosw)) / a0;
+  this.a2 = ((A + 1) - (A - 1) * cosw - sqA) / a0;
+);
+
+function shelf_proc(x) local(y) (
+  y = this.b0 * x + this.b1 * this.x1 + this.b2 * this.x2 - this.a1 * this.y1 - this.a2 * this.y2;
+  this.x2 = this.x1; this.x1 = x;
+  this.y2 = this.y1; this.y1 = y;
+  y;
+);
+
+// Memory allocation for YIN pitch detector (1024 ring buffer + 1024 CMND scratch)
+yin_buf = 0;
+yin_cmnd = 1024;
+memset(0, 0, 2048);
+
+yin_wr = 0;
+yin_hop = 0;
+ds_cnt = 0;
+
+// Pitch conditioning & envelope states
+det_hp = det_lp1 = det_lp2 = 0;
+env_in = 0;
+detected_freq = 110;
 smooth_freq = 110;
 engage_smooth = 0;
+active_knob = -1;
+last_click_time = 0;
+last_clicked_id = -1;
+last_mouse_cap = 0;
+
+// Audio filter states
+svf_notch.svf_init();
+svf_hpf.svf_init();
+svf_bp.svf_init();
+svf_lp_post.svf_init();
+pres_shelf.x1 = pres_shelf.x2 = pres_shelf.y1 = pres_shelf.y2 = 0;
+exc_dc_x = exc_dc_y = 0;
+out_dc_x = out_dc_y = 0;
+
+function update_dsp() (
+  engaged = slider1;
+  harmonic_mult = slider2;
+  q_factor = 2.2 + (slider3 / 100) * 5.8; // Musical focus Q of 2.2 to 8.0 (prevents ringing/oscillation)
+  drive_gain = 10 ^ (slider4 / 20);
+  out_gain = 10 ^ (slider5 / 20);
+  wet_mix = slider6 / 100;
+
+  // Decimate detector to ~44.1-48 kHz regardless of project sample rate
+  ds_factor = max(1, floor(srate / 44100 + 0.5));
+  det_rate = srate / ds_factor;
+  min_lag = max(8, floor(det_rate / 1100));
+  max_lag = min(740, floor(det_rate / 70));
+
+  det_lp_a = 1 - exp(-2 * $pi * 650 / srate);
+  det_hp_a = 1 - exp(-2 * $pi * 65 / srate);
+  env_att = 1 - exp(-1 / (0.002 * srate));
+  env_rel = 1 - exp(-1 / (0.055 * srate));
+  eng_a = 1 - exp(-1 / (0.005 * srate));
+
+  svf_lp_post.svf_set(6200, 0.707);
+  pres_shelf.shelf_set(2500, 3.5);
+);
+
+update_dsp();
 
 @slider
-engaged = slider1;
-harmonic_mult = slider2;
-q_factor = 4 + (slider3 / 100) * 26; // Maps 0-100% to Q of 4 to 30
-drive_gain = 10 ^ (slider4 / 20);
-out_gain = 10 ^ (slider5 / 20);
+update_dsp();
 
 @sample
-// 1. Input conditioning (Mono sum for accurate pitch tracking on clean DI)
+// 1. Mono sum & clean input envelope follower
 in_mono = (spl0 + spl1) * 0.5;
+abs_in = abs(in_mono);
+env_in += (abs_in > env_in ? env_att : env_rel) * (abs_in - env_in);
 
-// Simple 1-pole Lowpass at ~800Hz strictly for the pitch detector 
-// (prevents fret noise or pick clicks from tricking the zero-crossing tracker)
-lp_alpha = 2 * $pi * 800 / srate;
-lp_y1 += lp_alpha * (in_mono - lp_y1);
+// 2. Band-limited signal strictly for YIN pitch detector (65Hz - 650Hz)
+det_hp += det_hp_a * (in_mono - det_hp);
+det_bp = in_mono - det_hp;
+det_lp1 += det_lp_a * (det_bp - det_lp1);
+det_lp2 += det_lp_a * (det_lp1 - det_lp2);
 
-// 2. Zero-Crossing Pitch Detection (Positive-going crossings)
-samples_since_zc += 1;
-(prev_sample <= 0 && lp_y1 > 0) ? (
-  // Ensure period is within realistic guitar range (~70Hz Low D to ~1200Hz 22nd fret)
-  (samples_since_zc > (srate / 1200) && samples_since_zc < (srate / 70)) ? (
-    detected_freq = srate / samples_since_zc;
+// Decimated YIN periodicity pitch detector (eliminates harmonic/octave jumps & warble)
+ds_cnt += 1;
+ds_cnt >= ds_factor ? (
+  ds_cnt = 0;
+  yin_buf[yin_wr] = det_lp2;
+  yin_wr = (yin_wr + 1) & 1023;
+  yin_hop += 1;
+
+  (yin_hop >= 320 && env_in > 0.0025) ? (
+    yin_hop = 0;
+    win_len = 256;
+    base = (yin_wr - 1024) & 1023;
+    running_sum = 0;
+    tau_est = -1;
+    best_tau = min_lag;
+    best_val = 10;
+
+    tau = 1;
+    loop(max_lag,
+      acc = 0;
+      j = 0;
+      loop(win_len * 0.5,
+        d = yin_buf[(base + j) & 1023] - yin_buf[(base + j + tau) & 1023];
+        acc += d * d;
+        j += 2;
+      );
+      running_sum += acc;
+      val = running_sum > 0.000000000001 ? (acc * tau / running_sum) : 1;
+      yin_cmnd[tau] = val;
+      (tau >= min_lag && val < best_val) ? (
+        best_val = val;
+        best_tau = tau;
+      );
+      tau += 1;
+    );
+
+    // First local dip below 0.18 confidence threshold
+    tau = min_lag;
+    while (tau < max_lag && tau_est < 0) (
+      yin_cmnd[tau] < 0.18 ? (
+        while (tau + 1 < max_lag && yin_cmnd[tau + 1] < yin_cmnd[tau]) (
+          tau += 1;
+        );
+        tau_est = tau;
+      );
+      tau += 1;
+    );
+    (tau_est < 0 && best_val < 0.26) ? (
+      tau_est = best_tau;
+    );
+
+    // Parabolic sub-sample refinement
+    (tau_est > 1 && tau_est < max_lag) ? (
+      s0 = yin_cmnd[tau_est - 1];
+      s1 = yin_cmnd[tau_est];
+      s2 = yin_cmnd[tau_est + 1];
+      denom = 2 * (2 * s1 - s2 - s0);
+      t_ref = tau_est + (abs(denom) > 0.000000000001 ? ((s0 - s2) / denom) : 0);
+      est_f = det_rate / t_ref;
+      (est_f >= 70 && est_f <= 1100) ? (
+        detected_freq = est_f;
+      );
+    );
   );
-  samples_since_zc = 0;
 );
-prev_sample = lp_y1;
 
-// Smooth the detected frequency to prevent filter zipper noise during vibrato/bends
-smooth_freq += 0.015 * (detected_freq - smooth_freq);
+// Smooth slew tracking (locks faster on new note leaps, glides smoothly on vibrato)
+rel_diff = abs(detected_freq - smooth_freq) / max(smooth_freq, 50);
+slew_rate = rel_diff > 0.08 ? 0.008 : 0.0018;
+smooth_freq += slew_rate * (detected_freq - smooth_freq);
 
-// Smooth the engage button state (~5ms crossfade to prevent clicks)
-engage_smooth += 0.005 * (engaged - engage_smooth);
+// Smooth engage crossfade (~5ms)
+engage_smooth += eng_a * (engaged - engage_smooth);
 
-// Only run heavy DSP if engaged or fading out
-engage_smooth > 0.0001 ? (
+// 3. Pinch Harmonic DSP (only run when engaged or fading out)
+wet_amt = wet_mix * engage_smooth;
+wet_amt > 0.0001 ? (
+  // Smooth noise gate prevents idle hiss/noise from oscillating or feeding back
+  gate = max(0, min(1, (env_in - 0.002) / 0.006));
 
-  // --- STAGE A: NOTCH FILTER (Kills the fundamental note) ---
-  w0_n = 2 * $pi * smooth_freq / srate;
-  cos_n = cos(w0_n);
-  alpha_n = sin(w0_n) / (2 * 2.5); // Q = 2.5 for solid fundamental rejection
-  
-  b0_n = 1;
-  b1_n = -2 * cos_n;
-  b2_n = 1;
-  a0_n = 1 + alpha_n;
-  a1_n = -2 * cos_n;
-  a2_n = 1 - alpha_n;
+  // Phase-locked harmonic exciter (generates clean 2x..7x string overtones)
+  norm_in = in_mono / max(env_in, 0.015);
+  exc = abs(norm_in) * 0.75 + (2 / $pi) * atan(norm_in * 3.8) * 0.85;
+  exc_dc = exc - exc_dc_x + 0.995 * exc_dc_y;
+  exc_dc_x = exc; exc_dc_y = exc_dc;
+  harm_src = norm_in * 0.35 + exc_dc * 1.15;
 
-  notched = (b0_n/a0_n)*in_mono + (b1_n/a0_n)*n_x1 + (b2_n/a0_n)*n_x2 - (a1_n/a0_n)*n_y1 - (a2_n/a0_n)*n_y2;
-  n_x2 = n_x1; n_x1 = in_mono;
-  n_y2 = n_y1; n_y1 = notched;
+  // Fundamental notch + sub-harmonic HPF + TPT SVF harmonic focus
+  svf_notch.svf_set(smooth_freq, 2.0);
+  svf_notch.svf_proc(harm_src);
 
-  // --- STAGE B: RESONANT BANDPASS (Isolates the pinch overtone) ---
-  target_f = min(smooth_freq * harmonic_mult, srate * 0.45);
-  w0_b = 2 * $pi * target_f / srate;
-  cos_b = cos(w0_b);
-  alpha_b = sin(w0_b) / (2 * q_factor);
+  target_f = min(smooth_freq * harmonic_mult, srate * 0.42);
+  svf_hpf.svf_set(target_f * 0.65, 0.707);
+  svf_hpf.svf_proc(svf_notch.notch);
 
-  b0_b = alpha_b;
-  b1_b = 0;
-  b2_b = -alpha_b;
-  a0_b = 1 + alpha_b;
-  a1_b = -2 * cos_b;
-  a2_b = 1 - alpha_b;
+  svf_bp.svf_set(target_f, q_factor);
+  svf_bp.svf_proc(svf_hpf.hp);
 
-  // Mix 80% isolated harmonic with 20% notched signal so it retains pick attack
-  bandpassed = (b0_b/a0_b)*notched + (b1_b/a0_b)*b_x1 + (b2_b/a0_b)*b_x2 - (a1_b/a0_b)*b_y1 - (a2_b/a0_b)*b_y2;
-  b_x2 = b_x1; b_x1 = notched;
-  b_y2 = b_y1; b_y1 = bandpassed;
+  // Isolated harmonic + subtle pick-attack chirp
+  isolated = svf_bp.bp * 1.35 + svf_hpf.hp * 0.10;
 
-  harm_signal = (bandpassed * 2.5) + (notched * 0.15);
+  // Warm asymmetric saturation shaped by natural guitar envelope (no feedback blowup)
+  driven = isolated * (0.4 + drive_gain * 0.18);
+  sat = (2 / $pi) * atan(driven + 0.12) - (2 / $pi) * atan(0.12);
+  env_shape = min(1.0, (env_in ^ 0.55) * 1.35) * gate;
+  shaped = sat * env_shape;
 
-  // --- STAGE C: ASYMMETRIC SATURATION (Creates pinch harmonic "chirp" & sustain) ---
-  driven = harm_signal * drive_gain;
-  // Asymmetric soft/hard clipping adds even + odd harmonics
-  driven > 0 ? (
-    clipped = 1 - exp(-driven);
+  // Smooth high-frequency rolloff, presence bite, and DC blocker
+  svf_lp_post.svf_proc(shaped);
+  wet = pres_shelf.shelf_proc(svf_lp_post.lp);
+  out_dc = wet - out_dc_x + 0.995 * out_dc_y;
+  out_dc_x = wet; out_dc_y = out_dc;
+
+  wet = out_dc * out_gain;
+
+  // Wet / Dry balance blend
+  spl0 = spl0 * (1 - wet_amt) + wet * wet_amt;
+  spl1 = spl1 * (1 - wet_amt) + wet * wet_amt;
+);
+
+@gfx 840 340
+scale = min(gfx_w / 840, gfx_h / 340);
+scale = max(scale, 0.55);
+
+function sx(v) ( v * scale; );
+function sy(v) ( v * scale; );
+
+function set_slider(id, val) (
+  slider(id) = val;
+  slider_automate(1 << (id - 1));
+  update_dsp();
+);
+
+// Draw glossy dome knob with chrome skirt & white indicator dot
+// cap_style: 0 = navy blue dome, 1 = deep red dome
+// fmt_mode: 0 = %.0f%%, 1 = +%.0f dB, 2 = %.1f dB, 3 = harmonic Nth
+function draw_knob(id, cx, cy, r, val, min_v, max_v, step_v, def_val, label, cap_style, fmt_mode)
+local(scx, scy, sr, norm, ang, i, tick_ang, tx1, ty1, tx2, ty2, dx, dy, sw, sh, is_hover, step_amt, nv, hv) (
+  scx = sx(cx); scy = sy(cy); sr = sx(r);
+  norm = max(0, min(1, (val - min_v) / (max_v - min_v)));
+
+  is_hover = (sqrt((mouse_x - scx)^2 + (mouse_y - scy)^2) <= sr * 1.25);
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && is_hover ? (
+    (time_precise() - last_click_time < 0.3) && (last_clicked_id == id) ? (
+      set_slider(id, def_val);
+      active_knob = -1;
+    ) : (
+      active_knob = id;
+      active_min = min_v;
+      active_max = max_v;
+      active_step = step_v;
+      drag_start_y = mouse_y;
+      drag_start_val = val;
+    );
+    last_click_time = time_precise();
+    last_clicked_id = id;
+  );
+
+  is_hover && (mouse_wheel != 0) ? (
+    step_amt = (mouse_cap & 8) ? step_v : max(step_v, (max_v - min_v) / 20);
+    nv = max(min_v, min(max_v, val + (mouse_wheel > 0 ? step_amt : -step_amt)));
+    set_slider(id, floor(nv / step_v + 0.5) * step_v);
+  );
+
+  // Radial black scale tick marks
+  i = 0;
+  loop(11,
+    tick_ang = (-135 + i * 27) * $pi / 180;
+    tx1 = scx + sin(tick_ang) * (sr + sx(1.5));
+    ty1 = scy - cos(tick_ang) * (sr + sx(1.5));
+    tx2 = scx + sin(tick_ang) * (sr + sx(6.5));
+    ty2 = scy - cos(tick_ang) * (sr + sx(6.5));
+    gfx_set(0.12, 0.13, 0.15, (i == 0 || i == 5 || i == 10) ? 0.92 : 0.65);
+    gfx_line(tx1, ty1, tx2, ty2);
+    i += 1;
+  );
+
+  gfx_set(0.10, 0.11, 0.13, 0.32);
+  gfx_circle(scx + sx(3), scy + sy(5), sr * 1.03, 1, 1);
+  gfx_set(0.10, 0.11, 0.13, 0.18);
+  gfx_circle(scx + sx(5), scy + sy(8), sr * 1.04, 1, 1);
+
+  gfx_set(0.32, 0.34, 0.36, 1);
+  gfx_circle(scx, scy, sr, 1, 1);
+  gfx_set(0.76, 0.78, 0.80, 1);
+  gfx_circle(scx - sx(0.6), scy - sy(0.8), sr * 0.96, 1, 1);
+  gfx_set(0.92, 0.93, 0.95, 0.75);
+  gfx_circle(scx - sx(1.2), scy - sy(1.5), sr * 0.88, 1, 1);
+
+  ang = (-135 + norm * 270) * $pi / 180;
+  i = 0;
+  loop(24,
+    tick_ang = (i * 15) * $pi / 180 + ang;
+    tx1 = scx + sin(tick_ang) * (sr * 0.82);
+    ty1 = scy - cos(tick_ang) * (sr * 0.82);
+    tx2 = scx + sin(tick_ang) * (sr * 0.97);
+    ty2 = scy - cos(tick_ang) * (sr * 0.97);
+    gfx_set(0.25, 0.27, 0.30, 0.45);
+    gfx_line(tx1, ty1, tx2, ty2);
+    i += 1;
+  );
+
+  gfx_set(0.12, 0.13, 0.15, 1);
+  gfx_circle(scx, scy, sr * 0.83, 1, 1);
+
+  cap_style == 1 ? (
+    gfx_set(0.36, 0.04, 0.05, 1);
+    gfx_circle(scx, scy, sr * 0.79, 1, 1);
+    gfx_set(0.55, 0.07, 0.07, 1);
+    gfx_circle(scx - sx(1), scy - sy(1.5), sr * 0.73, 1, 1);
+    gfx_set(0.68, 0.14, 0.14, 0.55);
+    gfx_circle(scx - sx(3.5), scy - sy(4.5), sr * 0.42, 1, 1);
   ) : (
-    clipped = -1 + exp(driven * 1.2);
+    gfx_set(0.06, 0.12, 0.22, 1);
+    gfx_circle(scx, scy, sr * 0.79, 1, 1);
+    gfx_set(0.11, 0.21, 0.36, 1);
+    gfx_circle(scx - sx(1), scy - sy(1.5), sr * 0.73, 1, 1);
+    gfx_set(0.22, 0.36, 0.56, 0.48);
+    gfx_circle(scx - sx(3.5), scy - sy(4.5), sr * 0.42, 1, 1);
   );
 
-  // --- STAGE D: PRESENCE SHELF (~2.5kHz boost for amp-ready bite) ---
-  w0_p = 2 * $pi * 2500 / srate;
-  cos_p = cos(w0_p);
-  alpha_p = sin(w0_p) / 1.414;
-  A_p = 10 ^ (6 / 40); // +6dB boost
-  
-  b0_p = A_p * ((A_p + 1) + (A_p - 1)*cos_p + 2*sqrt(A_p)*alpha_p);
-  b1_p = -2 * A_p * ((A_p - 1) + (A_p + 1)*cos_p);
-  b2_p = A_p * ((A_p + 1) + (A_p - 1)*cos_p - 2*sqrt(A_p)*alpha_p);
-  a0_p = (A_p + 1) - (A_p - 1)*cos_p + 2*sqrt(A_p)*alpha_p;
-  a1_p = 2 * ((A_p - 1) - (A_p + 1)*cos_p);
-  a2_p = (A_p + 1) - (A_p - 1)*cos_p - 2*sqrt(A_p)*alpha_p;
+  dx = scx + sin(ang) * (sr * 0.58);
+  dy = scy - cos(ang) * (sr * 0.58);
+  gfx_set(0.97, 0.98, 0.99, 1);
+  gfx_circle(dx, dy, sx(2.5), 1, 1);
 
-  wet = (b0_p/a0_p)*clipped + (b1_p/a0_p)*p_x1 + (b2_p/a0_p)*p_x2 - (a1_p/a0_p)*p_y1 - (a2_p/a0_p)*p_y2;
-  p_x2 = p_x1; p_x1 = clipped;
-  p_y2 = p_y1; p_y1 = wet;
+  gfx_setfont(1, "Arial", sx(11.5), 0);
+  gfx_set(0.08, 0.09, 0.10, 1);
+  gfx_measurestr(label, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sr + sy(12);
+  gfx_drawstr(label);
 
-  wet *= out_gain;
-
-  // Crossfade between dry input and pinch harmonic wet signal
-  spl0 = spl0 * (1 - engage_smooth) + wet * engage_smooth;
-  spl1 = spl1 * (1 - engage_smooth) + wet * engage_smooth;
+  fmt_mode == 0 ? (
+    sprintf(#str, "%.0f%%", val);
+  ) : fmt_mode == 1 ? (
+    sprintf(#str, "+%.0f dB", val);
+  ) : fmt_mode == 2 ? (
+    val >= 0 ? sprintf(#str, "+%.1f dB", val) : sprintf(#str, "%.1f dB", val);
+  ) : (
+    hv = floor(val + 0.5);
+    hv == 2 ? strcpy(#str, "2nd") :
+    hv == 3 ? strcpy(#str, "3rd") :
+    sprintf(#str, "%dth", hv);
+  );
+  gfx_measurestr(#str, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sr + sy(29);
+  gfx_drawstr(#str);
 );
+
+// Chrome hex-nut + star-washer + 3D bat-handle toggle hardware
+function draw_toggle_hardware(cx, cy, pos_mode)
+local(scx, scy, i, a0, a1, r_w, r_n, x0, y0, x1, y1, shade, tip_x, tip_y, tip_r) (
+  scx = sx(cx); scy = sy(cy);
+
+  gfx_set(0.08, 0.09, 0.11, 0.35);
+  gfx_circle(scx + sx(2.5), scy + sy(4.5), sx(19), 1, 1);
+
+  i = 0;
+  loop(12,
+    a0 = (i * 30 - 10) * $pi / 180;
+    a1 = (i * 30 + 10) * $pi / 180;
+    r_w = sx(19.5);
+    x0 = scx + sin(a0) * r_w; y0 = scy - cos(a0) * r_w;
+    x1 = scx + sin(a1) * r_w; y1 = scy - cos(a1) * r_w;
+    shade = 0.45 + 0.35 * sin((i * 30 - 45) * $pi / 180) * -1;
+    gfx_set(shade, shade + 0.01, shade + 0.02, 1);
+    gfx_triangle(scx, scy, x0, y0, x1, y1);
+    i += 1;
+  );
+
+  gfx_set(0.24, 0.25, 0.27, 1);
+  gfx_circle(scx, scy, sx(15.5), 1, 1);
+
+  i = 0;
+  loop(6,
+    a0 = (i * 60) * $pi / 180;
+    a1 = ((i + 1) * 60) * $pi / 180;
+    r_n = sx(14.5);
+    x0 = scx + sin(a0) * r_n; y0 = scy - cos(a0) * r_n;
+    x1 = scx + sin(a1) * r_n; y1 = scy - cos(a1) * r_n;
+    shade = (i == 4 || i == 5) ? 0.88 : (i == 0 || i == 3) ? 0.68 : 0.42;
+    gfx_set(shade, shade + 0.01, shade + 0.02, 1);
+    gfx_triangle(scx, scy, x0, y0, x1, y1);
+    i += 1;
+  );
+
+  gfx_set(0.78, 0.80, 0.82, 1);
+  gfx_circle(scx, scy, sx(9.2), 1, 1);
+  gfx_set(0.28, 0.29, 0.31, 1);
+  gfx_circle(scx, scy, sx(8.0), 1, 1);
+  gfx_set(0.70, 0.72, 0.75, 1);
+  gfx_circle(scx, scy, sx(6.2), 1, 1);
+  gfx_set(0.08, 0.09, 0.10, 1);
+  gfx_circle(scx, scy, sx(4.6), 1, 1);
+
+  pos_mode < 0 ? (
+    tip_x = scx + sx(4);
+    tip_y = scy - sy(22);
+    gfx_set(0.08, 0.09, 0.10, 0.30);
+    gfx_line(scx + sx(2), scy + sy(2), tip_x + sx(4), tip_y + sy(5));
+    gfx_circle(tip_x + sx(4), tip_y + sy(5), sx(5.2), 1, 1);
+  ) : pos_mode > 0 ? (
+    tip_x = scx + sx(2);
+    tip_y = scy + sy(22);
+    gfx_set(0.08, 0.09, 0.10, 0.32);
+    gfx_line(scx + sx(2), scy + sy(2), tip_x + sx(4), tip_y + sy(5));
+    gfx_circle(tip_x + sx(4), tip_y + sy(5), sx(5.2), 1, 1);
+  ) : (
+    tip_x = scx + sx(1);
+    tip_y = scy + sy(1.5);
+  );
+
+  pos_mode != 0 ? (
+    gfx_set(0.32, 0.34, 0.36, 1);
+    gfx_triangle(scx - sx(3.2), scy, scx + sx(3.2), scy, tip_x + sx(5.0), tip_y);
+    gfx_triangle(scx - sx(3.2), scy, tip_x - sx(5.0), tip_y, tip_x + sx(5.0), tip_y);
+
+    gfx_set(0.78, 0.80, 0.83, 1);
+    gfx_triangle(scx - sx(2.2), scy, scx + sx(2.0), scy, tip_x + sx(3.6), tip_y);
+    gfx_triangle(scx - sx(2.2), scy, tip_x - sx(3.8), tip_y, tip_x + sx(3.6), tip_y);
+
+    gfx_set(0.96, 0.97, 0.99, 0.9);
+    gfx_line(scx - sx(1.2), scy, tip_x - sx(2.2), tip_y);
+  );
+
+  tip_r = (pos_mode == 0) ? sx(6.2) : sx(5.4);
+  gfx_set(0.30, 0.32, 0.35, 1);
+  gfx_circle(tip_x, tip_y, tip_r, 1, 1);
+  gfx_set(0.76, 0.78, 0.81, 1);
+  gfx_circle(tip_x - sx(0.6), tip_y - sy(0.8), tip_r * 0.88, 1, 1);
+  gfx_set(0.96, 0.97, 0.99, 0.95);
+  gfx_circle(tip_x - sx(1.6), tip_y - sy(1.8), tip_r * 0.42, 1, 1);
+);
+
+function draw_jewel_led(cx, cy, is_lit) local(scx, scy) (
+  scx = sx(cx); scy = sy(cy);
+  is_lit ? (
+    gfx_set(0.95, 0.35, 0.05, 0.30);
+    gfx_circle(scx, scy, sx(9.5), 1, 1);
+    gfx_set(0.30, 0.14, 0.05, 1);
+    gfx_circle(scx, scy, sx(6.4), 1, 1);
+    gfx_set(0.96, 0.38, 0.05, 1);
+    gfx_circle(scx, scy, sx(5.2), 1, 1);
+    gfx_set(1.0, 0.78, 0.32, 0.95);
+    gfx_circle(scx - sx(1.4), scy - sy(1.4), sx(2.2), 1, 1);
+  ) : (
+    gfx_set(0.22, 0.16, 0.14, 1);
+    gfx_circle(scx, scy, sx(6.4), 1, 1);
+    gfx_set(0.34, 0.18, 0.14, 1);
+    gfx_circle(scx, scy, sx(5.0), 1, 1);
+  );
+);
+
+// Handle active knob dragging
+active_knob >= 0 ? (
+  (mouse_cap & 1) ? (
+    sens = ((mouse_cap & 8) ? 0.015 : 0.065) * ((active_max - active_min) / 10);
+    new_val = drag_start_val + (drag_start_y - mouse_y) * sens;
+    new_val = max(active_min, min(active_max, new_val));
+    set_slider(active_knob, floor(new_val / active_step + 0.5) * active_step);
+  ) : (
+    active_knob = -1;
+  );
+);
+
+// ================= 1. BRUSHED STAINLESS STEEL FACEPLATE =================
+i = 0;
+loop(72,
+  t_y = i / 71;
+  lum = 0.69 - 0.16 * t_y + 0.09 * exp(-((t_y - 0.26) / 0.24)^2);
+  gfx_set(lum, lum + 0.008, lum + 0.016, 1);
+  gfx_rect(0, i * (gfx_h / 72), gfx_w, (gfx_h / 72) + 1);
+  i += 1;
+);
+
+i = 0;
+loop(220,
+  y_pos = (i * 1.6) * scale;
+  h_hash = abs(sin(i * 12.9898) * 43758.5453);
+  h_frac = h_hash - floor(h_hash);
+  h_frac > 0.5 ? (
+    gfx_set(0.96, 0.97, 0.99, 0.04 + (h_frac - 0.5) * 0.14);
+  ) : (
+    gfx_set(0.22, 0.24, 0.27, 0.04 + h_frac * 0.12);
+  );
+  gfx_line(0, y_pos, gfx_w, y_pos);
+  i += 1;
+);
+
+i = 0;
+loop(160,
+  h_hash = abs(sin((i + 37) * 78.233) * 19341.123);
+  f1 = h_hash - floor(h_hash);
+  h2 = abs(sin((i + 91) * 41.719) * 28411.77);
+  f2 = h2 - floor(h2);
+  x_s = f1 * gfx_w * 0.85;
+  y_s = f2 * gfx_h;
+  w_s = (40 + f1 * 160) * scale;
+  i % 2 == 0 ? gfx_set(0.98, 0.99, 1.0, 0.09) : gfx_set(0.20, 0.22, 0.25, 0.08);
+  gfx_line(x_s, y_s, x_s + w_s, y_s);
+  i += 1;
+);
+
+gfx_set(0.92, 0.93, 0.95, 0.75);
+gfx_line(0, sy(1), gfx_w, sy(1));
+gfx_set(0.25, 0.27, 0.29, 0.85);
+gfx_rect(0, 0, gfx_w, gfx_h, 0);
+gfx_set(0.18, 0.19, 0.21, 0.9);
+gfx_line(0, gfx_h - 1, gfx_w, gfx_h - 1);
+
+// ================= 2. OFF-WHITE ROUNDED NAMEPLATE =================
+gfx_set(0.12, 0.13, 0.15, 0.28);
+gfx_rect(sx(252), sy(19), sx(340), sy(38));
+gfx_circle(sx(252), sy(24), sx(5), 1, 1);
+gfx_circle(sx(592), sy(24), sx(5), 1, 1);
+gfx_circle(sx(252), sy(52), sx(5), 1, 1);
+gfx_circle(sx(592), sy(52), sx(5), 1, 1);
+
+gfx_set(0.95, 0.94, 0.91, 1);
+gfx_rect(sx(250), sy(14), sx(340), sy(40));
+gfx_rect(sx(245), sy(19), sx(350), sy(30));
+gfx_circle(sx(250), sy(19), sx(5), 1, 1);
+gfx_circle(sx(590), sy(19), sx(5), 1, 1);
+gfx_circle(sx(250), sy(49), sx(5), 1, 1);
+gfx_circle(sx(590), sy(49), sx(5), 1, 1);
+
+gfx_set(0.82, 0.81, 0.78, 0.85);
+gfx_line(sx(250), sy(54), sx(590), sy(54));
+
+gfx_setfont(1, "Arial", sx(22), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("22electrodes Pincher", sw, sh);
+gfx_x = sx(420) - sw * 0.5;
+gfx_y = sy(34) - sh * 0.5;
+gfx_drawstr("22electrodes Pincher");
+
+// ================= 3. ENGAGE PINCH TOGGLE & CONTROLS =================
+(mouse_cap & 1) && !(last_mouse_cap & 1) && (abs(mouse_x - sx(82)) <= sx(26)) && (abs(mouse_y - sy(162)) <= sy(36)) ? (
+  set_slider(1, slider1 == 0 ? 1 : 0);
+);
+
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("PINCH", sw, sh);
+gfx_x = sx(82) - sw * 0.5;
+gfx_y = sy(98);
+gfx_drawstr("PINCH");
+
+draw_jewel_led(82, 124, slider1 == 1);
+draw_toggle_hardware(82, 162, slider1 == 1 ? -1 : 1);
+
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+eng_lbl = slider1 == 1 ? "ENGAGED" : "BYPASS";
+gfx_measurestr(eng_lbl, sw, sh);
+gfx_x = sx(82) - sw * 0.5;
+gfx_y = sy(196);
+gfx_drawstr(eng_lbl);
+
+// 5 Glossy Dome Knobs
+draw_knob(2, 196, 162, 31, slider2, 2, 7, 1, 4, "HARMONIC", 1, 3);
+draw_knob(3, 302, 162, 31, slider3, 0, 100, 1, 65, "FOCUS", 0, 0);
+draw_knob(4, 408, 162, 31, slider4, 0, 48, 1, 24, "SQUEEZE", 1, 1);
+draw_knob(5, 514, 162, 31, slider5, -12, 15, 0.5, 3, "WET LEVEL", 0, 2);
+draw_knob(6, 620, 162, 31, slider6, 0, 100, 1, 85, "WET / DRY", 0, 0);
+
+// ================= 4. POWER JEWEL & TOGGLE =================
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("POWER", sw, sh);
+gfx_x = sx(748) - sw * 0.5;
+gfx_y = sy(98);
+gfx_drawstr("POWER");
+
+draw_jewel_led(748, 124, 1);
+draw_toggle_hardware(748, 162, -1);
+
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("ON", sw, sh);
+gfx_x = sx(748) - sw * 0.5;
+gfx_y = sy(196);
+gfx_drawstr("ON");
+
+last_mouse_cap = mouse_cap;
+mouse_wheel = 0;

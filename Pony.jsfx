@@ -1,15 +1,16 @@
 desc:22electrodes Pony Envelope Wah
 tags: filter wah envelope guitar
-author: AI Assistant
+author: garrettendi, Google Gemini
+version: 0.9
 
 // Hardware Controls
-slider1:0<0,1,1{Pony (Preset),Contour Mode}>Contour Switch
-slider2:5<0,10,0.1>Contour (Tone / Peak Ceiling)
-slider3:5<0,10,0.1>Level (Contour Mode Output)
+slider1:0<0,1,1{Pony (Preset),Contour Mode}>-Contour Switch
+slider2:5<0,10,0.1>-Contour (Tone / Peak Ceiling)
+slider3:5<0,10,0.1>-Level (Contour Mode Output)
 
 // Envelope & Feel Controls
-slider4:6.5<0,10,0.1>Envelope Sensitivity (Pick Attack)
-slider5:100<0,100,1>Wet / Dry Mix (%)
+slider4:6.5<0,10,0.1>-Envelope Sensitivity (Pick Attack)
+slider5:100<0,100,1>-sWet / Dry Mix (%)
 
 in_pin:left input
 in_pin:right input
@@ -17,107 +18,491 @@ out_pin:left output
 out_pin:right output
 
 @init
-// Envelope follower state
-env = 0;
+// Cytomic TPT State-Variable Filter (unconditionally stable under fast wah sweeps)
+function svf_init() (
+  this.ic1eq = this.ic2eq = 0;
+  this.g = this.k = this.a1 = this.a2 = this.a3 = 0;
+);
 
-// State-variable filter states (L/R)
-lp_l = 0; bp_l = 0; hp_l = 0;
-lp_r = 0; bp_r = 0; hp_r = 0;
+function svf_set(freq, q) local(fc) (
+  fc = max(20, min(freq, srate * 0.42));
+  this.g = tan($pi * fc / srate);
+  this.k = 1 / max(0.5, q);
+  this.a1 = 1 / (1 + this.g * (this.g + this.k));
+  this.a2 = this.g * this.a1;
+  this.a3 = this.g * this.a2;
+);
+
+function svf_proc(v0) local(v1, v2, v3) (
+  v3 = v0 - this.ic2eq;
+  v1 = this.a1 * this.ic1eq + this.a2 * v3;
+  v2 = this.ic2eq + this.a2 * this.ic1eq + this.a3 * v3;
+  this.ic1eq = 2 * v1 - this.ic1eq;
+  this.ic2eq = 2 * v2 - this.ic2eq;
+  this.lp = v2;
+  this.bp = v1; // Resonant peak = Q at center frequency
+  this.hp = v0 - this.k * v1 - v2;
+);
+
+// Envelope follower & adaptive peak states
+env_fast = 0;
+env_slow = 0;
+env_peak = 0.020;
+hp_x1L = hp_y1L = hp_x1R = hp_y1R = 0;
+
+// Filter states (L/R)
+wahL.svf_init();
+wahR.svf_init();
 
 // Smooth parameter transitions
-smooth_freq = 400;
+smooth_freq = 290;
 smooth_gain = 1;
+active_knob = -1;
+last_click_time = 0;
+last_clicked_id = -1;
+last_mouse_cap = 0;
+
+function update_dsp() (
+  contour_mode = slider1;
+  contour_val  = slider2 / 10.0;
+  level_val    = slider3 / 10.0;
+  sens_val     = slider4 / 10.0;
+  wet_mix      = slider5 / 100.0;
+  dry_mix      = 1.0 - wet_mix;
+
+  // Dual-envelope foot-rock timing (fast picks rock UP in ~32ms, slow catches up so wah rocks back DOWN even on sustained notes)
+  att_coef    = 1.0 - exp(-1.0 / (0.015 * srate));
+  rel_coef    = 1.0 - exp(-1.0 / (0.140 * srate));
+  slow_att    = 1.0 - exp(-1.0 / (0.085 * srate));
+  slow_rel    = 1.0 - exp(-1.0 / (0.280 * srate));
+  pk_att_coef = 1.0 - exp(-1.0 / (0.008 * srate));
+  pk_rel_coef = 1.0 - exp(-1.0 / (2.500 * srate));
+  wah_up      = 1.0 - exp(-1.0 / (0.032 * srate));
+  wah_dn      = 1.0 - exp(-1.0 / (0.095 * srate));
+  gain_slew   = 1.0 - exp(-1.0 / (0.005 * srate));
+  hp_coef     = exp(-2.0 * $pi * 120.0 / srate);
+
+  // Sensitivity scaling for expressive heel-to-toe foot-rock
+  gain_sens = 0.50 + (sens_val * 1.15);
+
+  contour_mode == 0 ? (
+    // Bad Horsie Preset Mode: Wide vocal range & strong formant Q
+    min_freq    = 290.0;
+    max_freq    = 2100.0;
+    q_res       = 5.4;
+    target_gain = 0.72; // Compensates +14dB resonant vocal peak
+  ) : (
+    // Contour Mode: Contour shifts sweep range & vocal peak, Level adjusts output
+    min_freq    = 250.0 + (contour_val * 160.0);
+    max_freq    = 1350.0 + (contour_val * 1250.0);
+    q_res       = 4.6 + (contour_val * 1.8);
+    target_gain = 0.72 * (10 ^ (((level_val - 0.5) * 16.0) / 20.0));
+  );
+);
+
+update_dsp();
 
 @slider
-contour_mode = slider1;
-contour_val  = slider2 / 10.0; // Normalized 0.0 to 1.0
-level_val    = slider3 / 10.0; // Normalized 0.0 to 1.0
-sens_val     = slider4 / 10.0; // Normalized 0.0 to 1.0
-wet_mix      = slider5 / 100.0;
-dry_mix      = 1.0 - wet_mix;
-
-// Envelope detector attack/release (tuned for obvious guitar wah)
-att_ms = 6.0;
-rel_ms = 140.0;
-att_coef = exp(-1.0 / (srate * (att_ms * 0.001)));
-rel_coef = exp(-1.0 / (srate * (rel_ms * 0.001)));
-
-// Sensitivity scaling (maps pick dynamics to full sweep)
-input_drive = 1.5 + (sens_val * 18.0);
-
-// Output gain calculation (Level knob only active in Contour Mode, like hardware)
-contour_mode == 1 ? (
-  // 0 = -6dB, 5 = +3dB (unity/slight boost), 10 = +12dB
-  target_gain = 10 ^ (((level_val - 0.35) * 18.0) / 20.0);
-) : (
-  // Standard preset slight vocal boost (+2.5 dB)
-  target_gain = 1.33;
-);
+update_dsp();
 
 @sample
-// 1. Mono sum for envelope detection
-det_in = max(abs(spl0), abs(spl1)) * input_drive;
+// 1. Tight sub-bass HPF (~120Hz) on audio & detector so low-end mud doesn't stick the wah
+in_l = hp_coef * (hp_y1L + spl0 - hp_x1L); hp_x1L = spl0; hp_y1L = in_l;
+in_r = hp_coef * (hp_y1R + spl1 - hp_x1R); hp_x1R = spl1; hp_y1R = in_r;
 
-// Soft-knee envelope follower
-det_in > env ? (
-  env = att_coef * env + (1.0 - att_coef) * det_in;
-) : (
-  env = rel_coef * env + (1.0 - rel_coef) * det_in;
-);
+// 2. Dual-Envelope Foot-Rock Detector (rocks UP on pick attack, rocks back DOWN on sustain/decay)
+det_in = max(abs(in_l), abs(in_r));
+env_fast += (det_in > env_fast ? att_coef : rel_coef) * (det_in - env_fast);
+env_slow += (det_in > env_slow ? slow_att : slow_rel) * (det_in - env_slow);
+env_peak += (det_in > env_peak ? pk_att_coef : pk_rel_coef) * (det_in - env_peak);
+env_peak = max(env_peak, 0.015);
 
-// Clamp envelope to 0.0 - 1.0 with slight curve for expressive "quack"
-env_clamped = min(1.0, env);
-sweep = env_clamped ^ 0.85;
+rock = max(0.0, env_fast - 0.92 * env_slow);
+drive_sig = (rock * 2.1 + env_fast * 0.15) / env_peak;
+raw_sweep = max(0.0, min(1.0, drive_sig * gain_sens - 0.06));
+sweep = raw_sweep ^ 1.1;
 
-// 2. Frequency & Q Calculation based Pony Mode
-contour_mode == 0 ? (
-  // Preset Mode: Wide, aggressive sweep
-  min_freq = 330.0;
-  max_freq = 2150.0;
-  q_res    = 4.8; // High resonance for unmistakable wah vocal formant
-) : (
-  // Contour Mode: Contour knob shifts frequency range and peak character
-  min_freq = 280.0 + (contour_val * 180.0);
-  max_freq = 1350.0 + (contour_val * 1350.0);
-  q_res    = 4.2 + (contour_val * 1.6);
-);
+// Exponential/logarithmic optical wah frequency sweep (equal time across vowels)
+target_freq = min_freq * ((max_freq / min_freq) ^ sweep);
 
-target_freq = min_freq + sweep * (max_freq - min_freq);
+smooth_freq += (target_freq > smooth_freq ? wah_up : wah_dn) * (target_freq - smooth_freq);
+smooth_gain += gain_slew * (target_gain - smooth_gain);
 
-// Smooth frequency and gain to avoid zipper noise
-smooth_freq = 0.992 * smooth_freq + 0.008 * target_freq;
-smooth_gain = 0.995 * smooth_gain + 0.005 * target_gain;
+// 3. TPT Optical Wah Filter (78% resonant BP + 22% LP for dramatic vocal wah + warm body)
+wahL.svf_set(smooth_freq, q_res);
+wahR.svf_set(smooth_freq, q_res);
 
-// 3. Optical Wah Filter Topology (2x Oversampled SVF for stability)
-f = 2.0 * sin($pi * min(smooth_freq, srate * 0.45) / srate);
-damp = 1.0 / q_res;
+wahL.svf_proc(in_l);
+wahR.svf_proc(in_r);
 
-// Left Channel (2x oversampled step)
-lp_l += f * bp_l;
-hp_l = spl0 - lp_l - damp * bp_l;
-bp_l += f * hp_l;
+wah_l = (wahL.bp * 0.78 + wahL.lp * 0.22) * smooth_gain;
+wah_r = (wahR.bp * 0.78 + wahR.lp * 0.22) * smooth_gain;
 
-lp_l += f * bp_l;
-hp_l = spl0 - lp_l - damp * bp_l;
-bp_l += f * hp_l;
+// High-headroom Morley MQ2-style soft op-amp saturation (preserves vocal peak)
+wah_l = (2.0 / $pi) * atan(wah_l * 0.65) * 1.5;
+wah_r = (2.0 / $pi) * atan(wah_r * 0.65) * 1.5;
 
-// Right Channel (2x oversampled step)
-lp_r += f * bp_r;
-hp_r = spl1 - lp_r - damp * bp_r;
-bp_r += f * hp_r;
-
-lp_r += f * bp_r;
-hp_r = spl1 - lp_r - damp * bp_r;
-bp_r += f * hp_r;
-
-// 4. "Thick" Voicing Blend
-wah_l = (bp_l * 0.82 + lp_l * 0.18) * smooth_gain;
-wah_r = (bp_r * 0.82 + lp_r * 0.18) * smooth_gain;
-
-// Subtle analog op-amp soft clipping for harmonic bite
-wah_l = (2.0 / $pi) * atan(wah_l * 1.15);
-wah_r = (2.0 / $pi) * atan(wah_r * 1.15);
-
-// 5. Final Output Mix
+// 4. Final Output Mix
 spl0 = (spl0 * dry_mix) + (wah_l * wet_mix);
 spl1 = (spl1 * dry_mix) + (wah_r * wet_mix);
+
+@gfx 760 340
+scale = min(gfx_w / 760, gfx_h / 340);
+scale = max(scale, 0.55);
+
+function sx(v) ( v * scale; );
+function sy(v) ( v * scale; );
+
+function set_slider(id, val) (
+  slider(id) = val;
+  slider_automate(1 << (id - 1));
+  update_dsp();
+);
+
+// Draw glossy dome knob with chrome skirt & white indicator dot
+// cap_style: 0 = navy blue dome, 1 = deep red dome, 2 = dimmed (inactive in Preset mode)
+// fmt_mode: 0 = %.1f, 1 = %.0f%%
+function draw_knob(id, cx, cy, r, val, min_v, max_v, step_v, def_val, label, cap_style, fmt_mode)
+local(scx, scy, sr, norm, ang, i, tick_ang, tx1, ty1, tx2, ty2, dx, dy, sw, sh, is_hover, step_amt, nv) (
+  scx = sx(cx); scy = sy(cy); sr = sx(r);
+  norm = max(0, min(1, (val - min_v) / (max_v - min_v)));
+
+  is_hover = (sqrt((mouse_x - scx)^2 + (mouse_y - scy)^2) <= sr * 1.25);
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && is_hover ? (
+    (time_precise() - last_click_time < 0.3) && (last_clicked_id == id) ? (
+      set_slider(id, def_val);
+      active_knob = -1;
+    ) : (
+      active_knob = id;
+      active_min = min_v;
+      active_max = max_v;
+      active_step = step_v;
+      drag_start_y = mouse_y;
+      drag_start_val = val;
+    );
+    last_click_time = time_precise();
+    last_clicked_id = id;
+  );
+
+  is_hover && (mouse_wheel != 0) ? (
+    step_amt = (mouse_cap & 8) ? step_v : max(step_v, (max_v - min_v) / 20);
+    nv = max(min_v, min(max_v, val + (mouse_wheel > 0 ? step_amt : -step_amt)));
+    set_slider(id, floor(nv / step_v + 0.5) * step_v);
+  );
+
+  // Radial black scale tick marks
+  i = 0;
+  loop(11,
+    tick_ang = (-135 + i * 27) * $pi / 180;
+    tx1 = scx + sin(tick_ang) * (sr + sx(1.5));
+    ty1 = scy - cos(tick_ang) * (sr + sx(1.5));
+    tx2 = scx + sin(tick_ang) * (sr + sx(6.5));
+    ty2 = scy - cos(tick_ang) * (sr + sx(6.5));
+    gfx_set(0.12, 0.13, 0.15, (i == 0 || i == 5 || i == 10) ? 0.92 : 0.65);
+    gfx_line(tx1, ty1, tx2, ty2);
+    i += 1;
+  );
+
+  // Cast shadow
+  gfx_set(0.10, 0.11, 0.13, 0.32);
+  gfx_circle(scx + sx(3), scy + sy(5), sr * 1.03, 1, 1);
+  gfx_set(0.10, 0.11, 0.13, 0.18);
+  gfx_circle(scx + sx(5), scy + sy(8), sr * 1.04, 1, 1);
+
+  // Chrome outer skirt
+  gfx_set(0.32, 0.34, 0.36, 1);
+  gfx_circle(scx, scy, sr, 1, 1);
+  gfx_set(0.76, 0.78, 0.80, 1);
+  gfx_circle(scx - sx(0.6), scy - sy(0.8), sr * 0.96, 1, 1);
+  gfx_set(0.92, 0.93, 0.95, 0.75);
+  gfx_circle(scx - sx(1.2), scy - sy(1.5), sr * 0.88, 1, 1);
+
+  // Knurling lines on chrome collar
+  ang = (-135 + norm * 270) * $pi / 180;
+  i = 0;
+  loop(24,
+    tick_ang = (i * 15) * $pi / 180 + ang;
+    tx1 = scx + sin(tick_ang) * (sr * 0.82);
+    ty1 = scy - cos(tick_ang) * (sr * 0.82);
+    tx2 = scx + sin(tick_ang) * (sr * 0.97);
+    ty2 = scy - cos(tick_ang) * (sr * 0.97);
+    gfx_set(0.25, 0.27, 0.30, 0.45);
+    gfx_line(tx1, ty1, tx2, ty2);
+    i += 1;
+  );
+
+  gfx_set(0.12, 0.13, 0.15, 1);
+  gfx_circle(scx, scy, sr * 0.83, 1, 1);
+
+  cap_style == 1 ? (
+    gfx_set(0.36, 0.04, 0.05, 1);
+    gfx_circle(scx, scy, sr * 0.79, 1, 1);
+    gfx_set(0.55, 0.07, 0.07, 1);
+    gfx_circle(scx - sx(1), scy - sy(1.5), sr * 0.73, 1, 1);
+    gfx_set(0.68, 0.14, 0.14, 0.55);
+    gfx_circle(scx - sx(3.5), scy - sy(4.5), sr * 0.42, 1, 1);
+  ) : cap_style == 2 ? (
+    gfx_set(0.16, 0.20, 0.26, 1);
+    gfx_circle(scx, scy, sr * 0.79, 1, 1);
+    gfx_set(0.24, 0.28, 0.35, 1);
+    gfx_circle(scx - sx(1), scy - sy(1.5), sr * 0.73, 1, 1);
+    gfx_set(0.34, 0.39, 0.46, 0.40);
+    gfx_circle(scx - sx(3.5), scy - sy(4.5), sr * 0.42, 1, 1);
+  ) : (
+    gfx_set(0.06, 0.12, 0.22, 1);
+    gfx_circle(scx, scy, sr * 0.79, 1, 1);
+    gfx_set(0.11, 0.21, 0.36, 1);
+    gfx_circle(scx - sx(1), scy - sy(1.5), sr * 0.73, 1, 1);
+    gfx_set(0.22, 0.36, 0.56, 0.48);
+    gfx_circle(scx - sx(3.5), scy - sy(4.5), sr * 0.42, 1, 1);
+  );
+
+  dx = scx + sin(ang) * (sr * 0.58);
+  dy = scy - cos(ang) * (sr * 0.58);
+  gfx_set(0.97, 0.98, 0.99, cap_style == 2 ? 0.55 : 1.0);
+  gfx_circle(dx, dy, sx(2.5), 1, 1);
+
+  gfx_setfont(1, "Arial", sx(11.5), 0);
+  gfx_set(0.08, 0.09, 0.10, cap_style == 2 ? 0.55 : 1.0);
+  gfx_measurestr(label, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sr + sy(12);
+  gfx_drawstr(label);
+
+  fmt_mode == 1 ? sprintf(#str, "%.0f%%", val) : sprintf(#str, "%.1f", val);
+  gfx_measurestr(#str, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sr + sy(29);
+  gfx_drawstr(#str);
+);
+
+// Chrome hex-nut + star-washer + 3D bat-handle toggle hardware
+function draw_toggle_hardware(cx, cy, pos_mode)
+local(scx, scy, i, a0, a1, r_w, r_n, x0, y0, x1, y1, shade, tip_x, tip_y, tip_r) (
+  scx = sx(cx); scy = sy(cy);
+
+  gfx_set(0.08, 0.09, 0.11, 0.35);
+  gfx_circle(scx + sx(2.5), scy + sy(4.5), sx(19), 1, 1);
+
+  i = 0;
+  loop(12,
+    a0 = (i * 30 - 10) * $pi / 180;
+    a1 = (i * 30 + 10) * $pi / 180;
+    r_w = sx(19.5);
+    x0 = scx + sin(a0) * r_w; y0 = scy - cos(a0) * r_w;
+    x1 = scx + sin(a1) * r_w; y1 = scy - cos(a1) * r_w;
+    shade = 0.45 + 0.35 * sin((i * 30 - 45) * $pi / 180) * -1;
+    gfx_set(shade, shade + 0.01, shade + 0.02, 1);
+    gfx_triangle(scx, scy, x0, y0, x1, y1);
+    i += 1;
+  );
+
+  gfx_set(0.24, 0.25, 0.27, 1);
+  gfx_circle(scx, scy, sx(15.5), 1, 1);
+
+  i = 0;
+  loop(6,
+    a0 = (i * 60) * $pi / 180;
+    a1 = ((i + 1) * 60) * $pi / 180;
+    r_n = sx(14.5);
+    x0 = scx + sin(a0) * r_n; y0 = scy - cos(a0) * r_n;
+    x1 = scx + sin(a1) * r_n; y1 = scy - cos(a1) * r_n;
+    shade = (i == 4 || i == 5) ? 0.88 : (i == 0 || i == 3) ? 0.68 : 0.42;
+    gfx_set(shade, shade + 0.01, shade + 0.02, 1);
+    gfx_triangle(scx, scy, x0, y0, x1, y1);
+    i += 1;
+  );
+
+  gfx_set(0.78, 0.80, 0.82, 1);
+  gfx_circle(scx, scy, sx(9.2), 1, 1);
+  gfx_set(0.28, 0.29, 0.31, 1);
+  gfx_circle(scx, scy, sx(8.0), 1, 1);
+  gfx_set(0.70, 0.72, 0.75, 1);
+  gfx_circle(scx, scy, sx(6.2), 1, 1);
+  gfx_set(0.08, 0.09, 0.10, 1);
+  gfx_circle(scx, scy, sx(4.6), 1, 1);
+
+  pos_mode < 0 ? (
+    tip_x = scx + sx(4);
+    tip_y = scy - sy(22);
+    gfx_set(0.08, 0.09, 0.10, 0.30);
+    gfx_line(scx + sx(2), scy + sy(2), tip_x + sx(4), tip_y + sy(5));
+    gfx_circle(tip_x + sx(4), tip_y + sy(5), sx(5.2), 1, 1);
+  ) : pos_mode > 0 ? (
+    tip_x = scx + sx(2);
+    tip_y = scy + sy(22);
+    gfx_set(0.08, 0.09, 0.10, 0.32);
+    gfx_line(scx + sx(2), scy + sy(2), tip_x + sx(4), tip_y + sy(5));
+    gfx_circle(tip_x + sx(4), tip_y + sy(5), sx(5.2), 1, 1);
+  ) : (
+    tip_x = scx + sx(1);
+    tip_y = scy + sy(1.5);
+  );
+
+  pos_mode != 0 ? (
+    gfx_set(0.32, 0.34, 0.36, 1);
+    gfx_triangle(scx - sx(3.2), scy, scx + sx(3.2), scy, tip_x + sx(5.0), tip_y);
+    gfx_triangle(scx - sx(3.2), scy, tip_x - sx(5.0), tip_y, tip_x + sx(5.0), tip_y);
+
+    gfx_set(0.78, 0.80, 0.83, 1);
+    gfx_triangle(scx - sx(2.2), scy, scx + sx(2.0), scy, tip_x + sx(3.6), tip_y);
+    gfx_triangle(scx - sx(2.2), scy, tip_x - sx(3.8), tip_y, tip_x + sx(3.6), tip_y);
+
+    gfx_set(0.96, 0.97, 0.99, 0.9);
+    gfx_line(scx - sx(1.2), scy, tip_x - sx(2.2), tip_y);
+  );
+
+  tip_r = (pos_mode == 0) ? sx(6.2) : sx(5.4);
+  gfx_set(0.30, 0.32, 0.35, 1);
+  gfx_circle(tip_x, tip_y, tip_r, 1, 1);
+  gfx_set(0.76, 0.78, 0.81, 1);
+  gfx_circle(tip_x - sx(0.6), tip_y - sy(0.8), tip_r * 0.88, 1, 1);
+  gfx_set(0.96, 0.97, 0.99, 0.95);
+  gfx_circle(tip_x - sx(1.6), tip_y - sy(1.8), tip_r * 0.42, 1, 1);
+);
+
+function draw_2way_toggle(id, cx, cy, val, title, bot_label, up_is_val0)
+local(scx, scy, sw, sh, pos_mode, is_hover) (
+  scx = sx(cx); scy = sy(cy);
+  is_hover = (abs(mouse_x - scx) <= sx(24)) && (abs(mouse_y - scy) <= sy(34));
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && is_hover ? (
+    set_slider(id, val == 0 ? 1 : 0);
+  );
+
+  pos_mode = up_is_val0 ? (val == 0 ? -1 : 1) : (val == 1 ? -1 : 1);
+  draw_toggle_hardware(cx, cy, pos_mode);
+
+  gfx_setfont(1, "Arial", sx(11), 0);
+  gfx_set(0.08, 0.09, 0.10, 1);
+  gfx_measurestr(title, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = sy(98);
+  gfx_drawstr(title);
+
+  strlen(bot_label) > 0 ? (
+    gfx_measurestr(bot_label, sw, sh);
+    gfx_x = scx - sw * 0.5;
+    gfx_y = sy(196);
+    gfx_drawstr(bot_label);
+  );
+);
+
+// Handle active knob dragging
+active_knob >= 0 ? (
+  (mouse_cap & 1) ? (
+    sens = ((mouse_cap & 8) ? 0.015 : 0.065) * ((active_max - active_min) / 10);
+    new_val = drag_start_val + (drag_start_y - mouse_y) * sens;
+    new_val = max(active_min, min(active_max, new_val));
+    set_slider(active_knob, floor(new_val / active_step + 0.5) * active_step);
+  ) : (
+    active_knob = -1;
+  );
+);
+
+// ================= 1. BRUSHED STAINLESS STEEL FACEPLATE =================
+i = 0;
+loop(72,
+  t_y = i / 71;
+  lum = 0.69 - 0.16 * t_y + 0.09 * exp(-((t_y - 0.26) / 0.24)^2);
+  gfx_set(lum, lum + 0.008, lum + 0.016, 1);
+  gfx_rect(0, i * (gfx_h / 72), gfx_w, (gfx_h / 72) + 1);
+  i += 1;
+);
+
+i = 0;
+loop(220,
+  y_pos = (i * 1.6) * scale;
+  h_hash = abs(sin(i * 12.9898) * 43758.5453);
+  h_frac = h_hash - floor(h_hash);
+  h_frac > 0.5 ? (
+    gfx_set(0.96, 0.97, 0.99, 0.04 + (h_frac - 0.5) * 0.14);
+  ) : (
+    gfx_set(0.22, 0.24, 0.27, 0.04 + h_frac * 0.12);
+  );
+  gfx_line(0, y_pos, gfx_w, y_pos);
+  i += 1;
+);
+
+i = 0;
+loop(160,
+  h_hash = abs(sin((i + 37) * 78.233) * 19341.123);
+  f1 = h_hash - floor(h_hash);
+  h2 = abs(sin((i + 91) * 41.719) * 28411.77);
+  f2 = h2 - floor(h2);
+  x_s = f1 * gfx_w * 0.85;
+  y_s = f2 * gfx_h;
+  w_s = (40 + f1 * 160) * scale;
+  i % 2 == 0 ? gfx_set(0.98, 0.99, 1.0, 0.09) : gfx_set(0.20, 0.22, 0.25, 0.08);
+  gfx_line(x_s, y_s, x_s + w_s, y_s);
+  i += 1;
+);
+
+gfx_set(0.92, 0.93, 0.95, 0.75);
+gfx_line(0, sy(1), gfx_w, sy(1));
+gfx_set(0.25, 0.27, 0.29, 0.85);
+gfx_rect(0, 0, gfx_w, gfx_h, 0);
+gfx_set(0.18, 0.19, 0.21, 0.9);
+gfx_line(0, gfx_h - 1, gfx_w, gfx_h - 1);
+
+// ================= 2. OFF-WHITE ROUNDED NAMEPLATE =================
+gfx_set(0.12, 0.13, 0.15, 0.28);
+gfx_rect(sx(212), sy(19), sx(340), sy(38));
+gfx_circle(sx(212), sy(24), sx(5), 1, 1);
+gfx_circle(sx(552), sy(24), sx(5), 1, 1);
+gfx_circle(sx(212), sy(52), sx(5), 1, 1);
+gfx_circle(sx(552), sy(52), sx(5), 1, 1);
+
+gfx_set(0.95, 0.94, 0.91, 1);
+gfx_rect(sx(210), sy(14), sx(340), sy(40));
+gfx_rect(sx(205), sy(19), sx(350), sy(30));
+gfx_circle(sx(210), sy(19), sx(5), 1, 1);
+gfx_circle(sx(550), sy(19), sx(5), 1, 1);
+gfx_circle(sx(210), sy(49), sx(5), 1, 1);
+gfx_circle(sx(550), sy(49), sx(5), 1, 1);
+
+gfx_set(0.82, 0.81, 0.78, 0.85);
+gfx_line(sx(210), sy(54), sx(550), sy(54));
+
+gfx_setfont(1, "Arial", sx(22), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("22electrodes Pony Wah", sw, sh);
+gfx_x = sx(380) - sw * 0.5;
+gfx_y = sy(34) - sh * 0.5;
+gfx_drawstr("22electrodes Pony Wah");
+
+// ================= 3. WAH CONTROLS =================
+draw_2way_toggle(1, 86, 162, slider1, "MODE", slider1 == 0 ? "PONY" : "CONTOUR", 1);
+
+draw_knob(4, 204, 162, 32, slider4, 0, 10, 0.1, 6.5, "SENSITIVITY", 1, 0);
+draw_knob(2, 316, 162, 32, slider2, 0, 10, 0.1, 5.0, "CONTOUR", slider1 == 1 ? 0 : 2, 0);
+draw_knob(3, 428, 162, 32, slider3, 0, 10, 0.1, 5.0, "LEVEL", slider1 == 1 ? 0 : 2, 0);
+draw_knob(5, 540, 162, 32, slider5, 0, 100, 1, 100, "WET / DRY", 1, 1);
+
+// ================= 4. POWER JEWEL & TOGGLE =================
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("POWER", sw, sh);
+gfx_x = sx(672) - sw * 0.5;
+gfx_y = sy(98);
+gfx_drawstr("POWER");
+
+gfx_set(0.95, 0.35, 0.05, 0.30);
+gfx_circle(sx(672), sy(124), sx(9.5), 1, 1);
+gfx_set(0.30, 0.14, 0.05, 1);
+gfx_circle(sx(672), sy(124), sx(6.4), 1, 1);
+gfx_set(0.96, 0.38, 0.05, 1);
+gfx_circle(sx(672), sy(124), sx(5.2), 1, 1);
+gfx_set(1.0, 0.78, 0.32, 0.95);
+gfx_circle(sx(670.6), sy(122.6), sx(2.2), 1, 1);
+
+draw_toggle_hardware(672, 162, -1);
+
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("ON", sw, sh);
+gfx_x = sx(672) - sw * 0.5;
+gfx_y = sy(196);
+gfx_drawstr("ON");
+
+last_mouse_cap = mouse_cap;
+mouse_wheel = 0;

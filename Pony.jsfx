@@ -1,7 +1,7 @@
 desc:22electrodes Pony Envelope Wah
 tags: filter wah envelope guitar
 author: garrettendi, Google Gemini
-version: 0.9
+version: 1.0.0
 
 // Hardware Controls
 slider1:0<0,1,1{Pony (Preset),Contour Mode}>-Contour Switch
@@ -10,7 +10,7 @@ slider3:5<0,10,0.1>-Level (Contour Mode Output)
 
 // Envelope & Feel Controls
 slider4:6.5<0,10,0.1>-Envelope Sensitivity (Pick Attack)
-slider5:100<0,100,1>-sWet / Dry Mix (%)
+slider5:100<0,100,1>-Wet / Dry Mix (%)
 
 in_pin:left input
 in_pin:right input
@@ -44,19 +44,20 @@ function svf_proc(v0) local(v1, v2, v3) (
   this.hp = v0 - this.k * v1 - v2;
 );
 
-// Envelope follower & adaptive peak states
+// Envelope follower, body LPF, & adaptive peak states
 env_fast = 0;
 env_slow = 0;
-env_peak = 0.020;
+env_peak = 0.030;
 hp_x1L = hp_y1L = hp_x1R = hp_y1R = 0;
+body_lpL = body_lpR = 0;
 
 // Filter states (L/R)
 wahL.svf_init();
 wahR.svf_init();
 
 // Smooth parameter transitions
-smooth_freq = 290;
-smooth_gain = 1;
+smooth_freq = 300;
+smooth_gain = 0.48;
 active_knob = -1;
 last_click_time = 0;
 last_clicked_id = -1;
@@ -70,33 +71,34 @@ function update_dsp() (
   wet_mix      = slider5 / 100.0;
   dry_mix      = 1.0 - wet_mix;
 
-  // Dual-envelope foot-rock timing (fast picks rock UP in ~32ms, slow catches up so wah rocks back DOWN even on sustained notes)
-  att_coef    = 1.0 - exp(-1.0 / (0.015 * srate));
-  rel_coef    = 1.0 - exp(-1.0 / (0.140 * srate));
-  slow_att    = 1.0 - exp(-1.0 / (0.085 * srate));
-  slow_rel    = 1.0 - exp(-1.0 / (0.280 * srate));
-  pk_att_coef = 1.0 - exp(-1.0 / (0.008 * srate));
-  pk_rel_coef = 1.0 - exp(-1.0 / (2.500 * srate));
+  // Optical envelope tracking & smooth heel-to-toe foot-rock timing
+  att_coef    = 1.0 - exp(-1.0 / (0.008 * srate));
+  rel_coef    = 1.0 - exp(-1.0 / (0.062 * srate));
+  slow_att    = 1.0 - exp(-1.0 / (0.160 * srate));
+  slow_rel    = 1.0 - exp(-1.0 / (0.320 * srate));
+  pk_att_coef = 1.0 - exp(-1.0 / (0.015 * srate));
+  pk_rel_coef = 1.0 - exp(-1.0 / (0.750 * srate));
   wah_up      = 1.0 - exp(-1.0 / (0.032 * srate));
-  wah_dn      = 1.0 - exp(-1.0 / (0.095 * srate));
+  wah_dn      = 1.0 - exp(-1.0 / (0.055 * srate));
   gain_slew   = 1.0 - exp(-1.0 / (0.005 * srate));
-  hp_coef     = exp(-2.0 * $pi * 120.0 / srate);
+  hp_coef     = exp(-2.0 * $pi * 95.0 / srate);
+  body_coef   = 1.0 - exp(-2.0 * $pi * 380.0 / srate);
 
-  // Sensitivity scaling for expressive heel-to-toe foot-rock
-  gain_sens = 0.50 + (sens_val * 1.15);
+  // Sensitivity scaling so normal guitar picking sweeps 100% heel-to-toe
+  gain_sens = 0.60 + (sens_val ^ 1.05) * 1.15;
 
   contour_mode == 0 ? (
-    // Bad Horsie Preset Mode: Wide vocal range & strong formant Q
-    min_freq    = 290.0;
-    max_freq    = 2100.0;
-    q_res       = 5.4;
-    target_gain = 0.72; // Compensates +14dB resonant vocal peak
+    // Bad Horsie Preset Mode: Wide vocal throw (300Hz-2200Hz) & throaty midrange Q
+    min_freq    = 300.0;
+    max_freq    = 2200.0;
+    q_res       = 4.3;
+    target_gain = 0.48;
   ) : (
-    // Contour Mode: Contour shifts sweep range & vocal peak, Level adjusts output
-    min_freq    = 250.0 + (contour_val * 160.0);
-    max_freq    = 1350.0 + (contour_val * 1250.0);
-    q_res       = 4.6 + (contour_val * 1.8);
-    target_gain = 0.72 * (10 ^ (((level_val - 0.5) * 16.0) / 20.0));
+    // Contour Mode: Contour shifts sweep ceiling & vocal bite, Level adjusts output
+    min_freq    = 260.0 + (contour_val * 140.0);
+    max_freq    = 1450.0 + (contour_val * 1200.0);
+    q_res       = 3.8 + (contour_val * 1.6);
+    target_gain = 0.48 * (10 ^ (((level_val - 0.5) * 16.0) / 20.0));
   );
 );
 
@@ -106,21 +108,23 @@ update_dsp();
 update_dsp();
 
 @sample
-// 1. Tight sub-bass HPF (~120Hz) on audio & detector so low-end mud doesn't stick the wah
+// 1. Sub-bass HPF (~95Hz) so sub-fundamental thump doesn't stick the detector
 in_l = hp_coef * (hp_y1L + spl0 - hp_x1L); hp_x1L = spl0; hp_y1L = in_l;
 in_r = hp_coef * (hp_y1R + spl1 - hp_x1R); hp_x1R = spl1; hp_y1R = in_r;
 
-// 2. Dual-Envelope Foot-Rock Detector (rocks UP on pick attack, rocks back DOWN on sustain/decay)
+// 2. Full-Range Guitar Envelope Wah Detector (sweeps all the way up on pick, glides vocally down through decay)
 det_in = max(abs(in_l), abs(in_r));
 env_fast += (det_in > env_fast ? att_coef : rel_coef) * (det_in - env_fast);
 env_slow += (det_in > env_slow ? slow_att : slow_rel) * (det_in - env_slow);
-env_peak += (det_in > env_peak ? pk_att_coef : pk_rel_coef) * (det_in - env_peak);
-env_peak = max(env_peak, 0.015);
+env_peak += (env_fast > env_peak ? pk_att_coef : pk_rel_coef) * (env_fast - env_peak);
+env_peak = max(env_peak, 0.022);
 
-rock = max(0.0, env_fast - 0.92 * env_slow);
-drive_sig = (rock * 2.1 + env_fast * 0.15) / env_peak;
-raw_sweep = max(0.0, min(1.0, drive_sig * gain_sens - 0.06));
-sweep = raw_sweep ^ 1.1;
+// Subtract only moderate slow baseline so notes sweep full range during sustain & bounce on riffs
+sig_env = max(0.0, env_fast - 0.45 * env_slow);
+ref_lvl = 0.72 * env_peak + 0.28 * 0.065;
+norm_env = (sig_env / ref_lvl) * gain_sens;
+raw_drive = max(0.0, (norm_env - 0.025) / 0.68);
+sweep = max(0.0, min(1.0, min(raw_drive, 1.5) ^ 0.85));
 
 // Exponential/logarithmic optical wah frequency sweep (equal time across vowels)
 target_freq = min_freq * ((max_freq / min_freq) ^ sweep);
@@ -128,19 +132,25 @@ target_freq = min_freq * ((max_freq / min_freq) ^ sweep);
 smooth_freq += (target_freq > smooth_freq ? wah_up : wah_dn) * (target_freq - smooth_freq);
 smooth_gain += gain_slew * (target_gain - smooth_gain);
 
-// 3. TPT Optical Wah Filter (78% resonant BP + 22% LP for dramatic vocal wah + warm body)
-wahL.svf_set(smooth_freq, q_res);
-wahR.svf_set(smooth_freq, q_res);
+// 3. Morley Bad Horsie Optical Wah Filter (dynamic vocal midrange Q + warm body blend)
+sweep_pos = max(0.0, min(1.0, log(smooth_freq / min_freq) / max(0.001, log(max_freq / min_freq))));
+dyn_q = q_res * (0.85 + 0.35 * sin($pi * sweep_pos));
+
+wahL.svf_set(smooth_freq, dyn_q);
+wahR.svf_set(smooth_freq, dyn_q);
 
 wahL.svf_proc(in_l);
 wahR.svf_proc(in_r);
 
-wah_l = (wahL.bp * 0.78 + wahL.lp * 0.22) * smooth_gain;
-wah_r = (wahR.bp * 0.78 + wahR.lp * 0.22) * smooth_gain;
+body_lpL += body_coef * (in_l - body_lpL);
+body_lpR += body_coef * (in_r - body_lpR);
 
-// High-headroom Morley MQ2-style soft op-amp saturation (preserves vocal peak)
-wah_l = (2.0 / $pi) * atan(wah_l * 0.65) * 1.5;
-wah_r = (2.0 / $pi) * atan(wah_r * 0.65) * 1.5;
+wah_l = (wahL.bp * 0.90 + body_lpL * 0.36 + in_l * 0.05) * smooth_gain;
+wah_r = (wahR.bp * 0.90 + body_lpR * 0.36 + in_r * 0.05) * smooth_gain;
+
+// High-headroom Morley MQ2-style soft op-amp saturation (preserves full resonant vocal peak)
+wah_l = 2.2 * (2.0 / $pi) * atan(wah_l / 2.2);
+wah_r = 2.2 * (2.0 / $pi) * atan(wah_r / 2.2);
 
 // 4. Final Output Mix
 spl0 = (spl0 * dry_mix) + (wah_l * wet_mix);

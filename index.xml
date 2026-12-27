@@ -4,7 +4,7 @@
   <!-- Amps -->
   <category name="Amps">
     <reapack name="Charlie.jsfx" type="effect" desc="22electrodes Charlie Amp (Gain Channel)">
-      <version name="2.1.0" author="Dale Hards" time="27-12-2026">
+      <version name="2.2.0" author="Dale Hards" time="27-12-2026">
         <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Charlie.jsfx</source>
       </version>
     </reapack>
@@ -25,6 +25,11 @@
     <reapack name="FuryDrive.jsfx" type="effect" desc="22electrodes Fury Drive Pedal Sim">
       <version name="1.0.0" author="Dale Hards" time="27-12-2026">
         <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/FuryDrive.jsfx</source>
+      </version>
+    </reapack>
+        <reapack name="Pony.jsfx" type="effect" desc="22electrodes Pony Envelope Wah">
+      <version name="1.0.0" author="Dale Hards" time="27-12-2026">
+        <source main="main">https://raw.githubusercontent.com/garrettendi/22electrodes/refs/heads/main/Pony.jsfx</source>
       </version>
     </reapack>
   </category>

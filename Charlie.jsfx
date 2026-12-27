@@ -1,6 +1,6 @@
 desc:22electrodes Charlie Amp (Gain Channel)
 author: garrettendi, Google Gemini
-version: 2.1.0
+version: 2.2.0
 tags:guitar amp
 
 slider1:5.5<0,10,0.1>-Gain (ECC83 Cascaded)
@@ -13,6 +13,7 @@ slider7:5.0<0,10,0.1>-Presence
 slider8:5.0<0,10,0.1>-Master (Power Amp Sag)
 slider9:-6.0<-24,12,0.1>-Output Level (dB)
 slider10:1<0,1,1{Off (External IR),On (1x12 Silver)}>-Cab Sim (Silver)
+slider11:1<0,1,1{Off,On}>-Gain Boost Switch
 
 @init
 // Helper functions for Biquad filters
@@ -185,11 +186,12 @@ function update_dsp() (
   gain_norm = slider1 / 10;
   gain_drive = 0.85 + (gain_norm^1.65) * 7.8;
   is_highgain = slider2;
+  boost_on = slider11;
   boost_norm = slider3 / 10;
-  boost_drive = 1.05 * (6.5^boost_norm);
-  boost_dirt = boost_norm^0.85;
-  stage2_drive = (0.75 + gain_norm * 1.45) * (is_highgain ? (1.15 + boost_norm * 1.15) : 0.75);
-  hg_out_trim = is_highgain ? (0.95 / (1.0 + 0.15 * boost_norm)) : 1.0;
+  boost_drive = boost_on ? (1.05 * (6.5^boost_norm)) : 1.0;
+  boost_dirt = boost_on ? (boost_norm^0.85) : 0;
+  stage2_drive = (0.75 + gain_norm * 1.45) * (is_highgain ? 1.25 : 0.72) * (boost_on ? (1.0 + boost_norm * 0.95) : 1.0);
+  hg_out_trim = boost_on ? (0.95 / (1.0 + 0.15 * boost_norm)) : 1.0;
 
   pres_db = (slider7 - 5) * 2.2;
   pwr_drive = 0.65 + (slider8 * 0.16);
@@ -203,10 +205,10 @@ function update_dsp() (
   inter_lpfL.set_lpf(6500, 0.707); inter_lpfR.set_lpf(6500, 0.707);
 
   // Dirty boost pre-clipping mid push + subtle fizz control
-  hg_pushL.set_peaking(1150, 0.85, is_highgain ? (0.5 + boost_norm * 2.5) : 0);
-  hg_pushR.set_peaking(1150, 0.85, is_highgain ? (0.5 + boost_norm * 2.5) : 0);
-  hg_darkL.set_highshelf(3400, 0.707, is_highgain ? -0.5 : 0);
-  hg_darkR.set_highshelf(3400, 0.707, is_highgain ? -0.5 : 0);
+  hg_pushL.set_peaking(1150, 0.85, boost_on ? (0.5 + boost_norm * 2.5) : 0);
+  hg_pushR.set_peaking(1150, 0.85, boost_on ? (0.5 + boost_norm * 2.5) : 0);
+  hg_darkL.set_highshelf(3400, 0.707, boost_on ? -0.5 : 0);
+  hg_darkR.set_highshelf(3400, 0.707, boost_on ? -0.5 : 0);
 
   // Coupled interactive passive 3-band tone stack
   tsL.tonestack_set(slider4 / 10, slider5 / 10, slider6 / 10);
@@ -247,8 +249,8 @@ update_dsp();
 sL = in_hpfL.biquad_proc(spl0);
 sR = in_hpfR.biquad_proc(spl1);
 
-// 2. High Gain Mode: Dirty JFET Pre-Tube Boost (bypassed in Vintage mode)
-is_highgain ? (
+// 2. Pre-Tube Dirty JFET Gain Boost (controlled by Gain Boost Switch)
+boost_on ? (
   sL = hg_pushL.biquad_proc(sL);
   sL = hg_darkL.biquad_proc(dirty_jfet_boost(sL, boost_drive, boost_dirt));
 
@@ -654,22 +656,25 @@ gfx_x = sx(530) - sw * 0.5;
 gfx_y = sy(34) - sh * 0.5;
 gfx_drawstr("22electrodes Charlie Amp");
 
-// ================= 3. MODE TOGGLE & ECC83 / JFET CONTROLS =================
-// CHANNEL MODE (up = Vintage Tube, down = High Gain JFET)
-draw_2way_toggle(2, 64, 167, slider2, "VINT / HI-GN", slider2 == 0 ? "VINTAGE" : "HI-GAIN", 1);
+// ================= 3. MODE & BOOST TOGGLES + ECC83 / JFET CONTROLS =================
+// CHANNEL MODE (up = Vintage Tube, down = High Gain)
+draw_2way_toggle(2, 50, 167, slider2, "VINT / HI-GN", slider2 == 0 ? "VINTAGE" : "HI-GAIN", 1);
+
+// GAIN BOOST SWITCH (up = On, down = Off)
+draw_2way_toggle(11, 126, 167, slider11, "GAIN BOOST", slider11 == 1 ? "ON" : "OFF", 0);
 
 // 8 Glossy Dome Knobs
-draw_knob(1, 162, 167, 30, slider1, 0, 10, 5.5, "GAIN", 1, 0);
-draw_knob(3, 250, 167, 30, slider3, 0, 10, 6.0, "BOOST", slider2 == 1 ? 1 : 2, 0);
-draw_knob(4, 342, 167, 30, slider4, 0, 10, 5.5, "BASS", 0, 0);
-draw_knob(5, 430, 167, 30, slider5, 0, 10, 5.0, "MID", 0, 0);
-draw_knob(6, 518, 167, 30, slider6, 0, 10, 6.0, "TREBLE", 0, 0);
-draw_knob(7, 610, 167, 30, slider7, 0, 10, 5.0, "PRESENCE", 0, 0);
-draw_knob(8, 698, 167, 30, slider8, 0, 10, 5.0, "MASTER", 0, 0);
-draw_knob(9, 786, 167, 30, slider9, -24, 12, -6.0, "OUTPUT", 1, 1);
+draw_knob(1, 208, 167, 28, slider1, 0, 10, 5.5, "GAIN", 1, 0);
+draw_knob(3, 288, 167, 28, slider3, 0, 10, 6.0, "BOOST", slider11 == 1 ? 1 : 2, 0);
+draw_knob(4, 374, 167, 28, slider4, 0, 10, 5.5, "BASS", 0, 0);
+draw_knob(5, 456, 167, 28, slider5, 0, 10, 5.0, "MID", 0, 0);
+draw_knob(6, 538, 167, 28, slider6, 0, 10, 6.0, "TREBLE", 0, 0);
+draw_knob(7, 624, 167, 28, slider7, 0, 10, 5.0, "PRESENCE", 0, 0);
+draw_knob(8, 706, 167, 28, slider8, 0, 10, 5.0, "MASTER", 0, 0);
+draw_knob(9, 788, 167, 28, slider9, -24, 12, -6.0, "OUTPUT", 1, 1);
 
 // ================= 4. CAB SIM & POWER TOGGLES (FAR RIGHT) =================
-draw_2way_toggle(10, 892, 167, slider10, "CAB SIM", slider10 == 1 ? "ON" : "OFF", 0);
+draw_2way_toggle(10, 888, 167, slider10, "CAB SIM", slider10 == 1 ? "ON" : "OFF", 0);
 
 gfx_setfont(1, "Arial", sx(11), 0);
 gfx_set(0.08, 0.09, 0.10, 1);

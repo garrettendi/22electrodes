@@ -1,0 +1,574 @@
+desc:22electrodes Fury Drive
+tags: guitar overdrive distortion boost
+author: garrettendi, Google Gemini
+version: 1.0.0
+
+slider1:75<0,100,0.1>-Gain (%)
+slider2:65<0,100,0.1>-Level (%)
+slider3:1<0,1,1{Bypass,Active}>-Footswitch
+slider4:0<-12,12,0.1>-Output Trim (dB)
+
+@init
+// Circuit constants modeled after the YJM308 / DOD 250 topology
+pi = $pi;
+vt = 0.02585;       // Thermal voltage
+is_sat = 0.00000000252; // 1N4148 silicon diode saturation current (2.52e-9)
+n = 1.75;           // Ideality factor
+
+// Oversampling factor (4x to prevent aliasing from hard diode clipping)
+os_factor = 4;
+
+// State variables for filters (Left/Right channels)
+prev_in_l = prev_in_r = 0;
+hp_in_x1_l = hp_in_y1_l = 0;
+hp_in_x1_r = hp_in_y1_r = 0;
+
+lp_fb_y1_l = lp_fb_y1_r = 0;
+lp_out_y1_l = lp_out_y1_r = 0;
+hp_out_x1_l = hp_out_y1_l = 0;
+hp_out_x1_r = hp_out_y1_r = 0;
+
+// Anti-aliasing filter states
+aa_x1_l = aa_x2_l = aa_y1_l = aa_y2_l = 0;
+aa_x1_r = aa_x2_r = aa_y1_r = aa_y2_r = 0;
+
+active_knob = -1;
+last_click_time = 0;
+last_clicked_id = -1;
+last_mouse_cap = 0;
+
+// Hyperbolic tangent helper (EEL2 has no built-in tanh)
+function tanh(x) local(e2x) (
+  x >= 20 ? 1 : x <= -20 ? -1 : (
+    e2x = exp(2 * x);
+    (e2x - 1) / (e2x + 1);
+  );
+);
+
+// Damped Newton-Raphson diode clipper solver for symmetrical 1N4148 to ground
+// Solves: (v - vin)/R + 2 * Is * sinh(v / (n * Vt)) = 0
+function clip_diodes(vin) local(v, f, df, step, i, r_series, nvt, x_n, ex_pos, ex_neg, sinh_v, cosh_v) (
+  r_series = 10000.0; // 10k current-limiting resistor before diodes
+  nvt = n * vt;
+
+  // Initial guess clamped near diode forward drop
+  v = min(max(vin, -0.75), 0.75);
+
+  i = 0;
+  loop(8,
+    x_n = v / nvt;
+    ex_pos = exp(min(x_n, 30));
+    ex_neg = exp(min(-x_n, 30));
+    sinh_v = 0.5 * (ex_pos - ex_neg);
+    cosh_v = 0.5 * (ex_pos + ex_neg);
+
+    f = (v - vin) / r_series + 2.0 * is_sat * sinh_v;
+    df = (1.0 / r_series) + (2.0 * is_sat / nvt) * cosh_v;
+
+    step = max(-0.15, min(0.15, f / df));
+    v -= step;
+    i += 1;
+  );
+  v;
+);
+
+function update_dsp() (
+  // Reverse-log style taper for the 500k Gain pot (matches physical YJM308 sweep)
+  gain_norm = slider1 / 100.0;
+  pot_taper = pow(gain_norm, 2.2);
+  // Non-inverting op-amp gain: 1 + (1M / (4.7k + R_pot)) -> ~2x to ~213x
+  r_gnd = 4700.0 + (1.0 - pot_taper) * 500000.0;
+  opamp_gain = 1.0 + (1000000.0 / r_gnd);
+
+  // Output Level pot taper + hotter YJM308 output boost
+  level_norm = slider2 / 100.0;
+  level_gain = pow(level_norm, 1.8) * 2.2;
+
+  trim_gain = 10 ^ (slider4 / 20.0);
+  active = slider3;
+
+  // Recalculate filter coefficients for oversampled rate
+  os_srate = srate * os_factor;
+  dt = 1.0 / os_srate;
+
+  // 1. Input High-Pass (~330Hz roll-off from 0.001uF cap + 470k resistor to tighten bass)
+  fc_in = 330.0;
+  rc_in = 1.0 / (2.0 * pi * fc_in);
+  alpha_hp_in = rc_in / (rc_in + dt);
+
+  // 2. Op-amp Feedback Low-Pass (~6.4kHz roll-off from 25pF cap across 1M resistor)
+  fc_fb = 6400.0;
+  rc_fb = 1.0 / (2.0 * pi * fc_fb);
+  alpha_lp_fb = dt / (rc_fb + dt);
+
+  // 3. Output Hiss-Reduction Low-Pass (~15.9kHz from 10k resistor + 0.001uF cap to ground)
+  fc_out = 15900.0;
+  rc_out = 1.0 / (2.0 * pi * fc_out);
+  alpha_lp_out = dt / (rc_out + dt);
+
+  // 4. DC Blocking / Output Coupling High-Pass (~15Hz at base sample rate)
+  fc_dc = 15.0;
+  rc_dc = 1.0 / (2.0 * pi * fc_dc);
+  alpha_dc = rc_dc / (rc_dc + (1.0 / srate));
+
+  // 5. Simple 2-pole Butterworth-style Anti-Aliasing Low-Pass for downsampling
+  fc_aa = min(srate * 0.42, 18500.0);
+  w0 = 2.0 * pi * fc_aa / os_srate;
+  cos_w0 = cos(w0);
+  sin_w0 = sin(w0);
+  alpha_aa = sin_w0 / (2.0 * 0.7071);
+
+  b0_aa = (1.0 - cos_w0) * 0.5;
+  b1_aa = 1.0 - cos_w0;
+  b2_aa = (1.0 - cos_w0) * 0.5;
+  a0_aa = 1.0 + alpha_aa;
+  a1_aa = -2.0 * cos_w0;
+  a2_aa = 1.0 - alpha_aa;
+
+  b0_aa /= a0_aa; b1_aa /= a0_aa; b2_aa /= a0_aa;
+  a1_aa /= a0_aa; a2_aa /= a0_aa;
+);
+
+update_dsp();
+
+@slider
+update_dsp();
+
+@sample
+active ? (
+  in_l = spl0;
+  in_r = spl1;
+
+  // 4x Oversampling Loop with linear interpolation upsampling
+  os_i = 0;
+  loop(os_factor,
+    interp = (os_i + 1) / os_factor;
+    up_l = prev_in_l + (in_l - prev_in_l) * interp;
+    up_r = prev_in_r + (in_r - prev_in_r) * interp;
+
+    // --- LEFT CHANNEL ---
+    // Input bass tightening HPF
+    hp_l = alpha_hp_in * (hp_in_y1_l + up_l - hp_in_x1_l);
+    hp_in_x1_l = up_l;
+    hp_in_y1_l = hp_l;
+
+    // Op-amp gain + 9V rail saturation ceiling (~3.6V peak swing)
+    amp_l = hp_l * opamp_gain;
+    amp_l = 3.6 * tanh(amp_l / 3.6);
+
+    // Op-amp feedback 6.4kHz smoothing LPF
+    fb_l = lp_fb_y1_l + alpha_lp_fb * (amp_l - lp_fb_y1_l);
+    lp_fb_y1_l = fb_l;
+
+    // Hard-clipping 1N4148 silicon diodes to ground
+    clip_l = clip_diodes(fb_l);
+
+    // Post-clipping 15.9kHz smoothing LPF
+    out_filt_l = lp_out_y1_l + alpha_lp_out * (clip_l - lp_out_y1_l);
+    lp_out_y1_l = out_filt_l;
+
+    // Anti-aliasing filter before decimation
+    aa_out_l = b0_aa * out_filt_l + b1_aa * aa_x1_l + b2_aa * aa_x2_l - a1_aa * aa_y1_l - a2_aa * aa_y2_l;
+    aa_x2_l = aa_x1_l; aa_x1_l = out_filt_l;
+    aa_y2_l = aa_y1_l; aa_y1_l = aa_out_l;
+
+    // --- RIGHT CHANNEL ---
+    hp_r = alpha_hp_in * (hp_in_y1_r + up_r - hp_in_x1_r);
+    hp_in_x1_r = up_r;
+    hp_in_y1_r = hp_r;
+
+    amp_r = hp_r * opamp_gain;
+    amp_r = 3.6 * tanh(amp_r / 3.6);
+
+    fb_r = lp_fb_y1_r + alpha_lp_fb * (amp_r - lp_fb_y1_r);
+    lp_fb_y1_r = fb_r;
+
+    clip_r = clip_diodes(fb_r);
+
+    out_filt_r = lp_out_y1_r + alpha_lp_out * (clip_r - lp_out_y1_r);
+    lp_out_y1_r = out_filt_r;
+
+    aa_out_r = b0_aa * out_filt_r + b1_aa * aa_x1_r + b2_aa * aa_x2_r - a1_aa * aa_y1_r - a2_aa * aa_y2_r;
+    aa_x2_r = aa_x1_r; aa_x1_r = out_filt_r;
+    aa_y2_r = aa_y1_r; aa_y1_r = aa_out_r;
+
+    os_i += 1;
+  );
+
+  prev_in_l = in_l;
+  prev_in_r = in_r;
+
+  // Final DC block & Level control
+  dc_l = alpha_dc * (hp_out_y1_l + aa_out_l - hp_out_x1_l);
+  hp_out_x1_l = aa_out_l; hp_out_y1_l = dc_l;
+
+  dc_r = alpha_dc * (hp_out_y1_r + aa_out_r - hp_out_x1_r);
+  hp_out_x1_r = aa_out_r; hp_out_y1_r = dc_r;
+
+  spl0 = dc_l * level_gain * trim_gain;
+  spl1 = dc_r * level_gain * trim_gain;
+) : (
+  // True Bypass (keep prev_in updated to prevent step click on engage)
+  prev_in_l = spl0;
+  prev_in_r = spl1;
+);
+
+@gfx 680 340
+scale = min(gfx_w / 680, gfx_h / 340);
+scale = max(scale, 0.55);
+
+function sx(v) ( v * scale; );
+function sy(v) ( v * scale; );
+
+function set_slider(id, val) (
+  slider(id) = val;
+  slider_automate(1 << (id - 1));
+  update_dsp();
+);
+
+// Draw glossy dome knob with chrome skirt & white indicator dot
+// cap_style: 0 = navy blue dome, 1 = deep red dome
+// fmt_mode: 0 = %.1f%%, 1 = dB
+function draw_knob(id, cx, cy, r, val, min_v, max_v, step_v, def_val, label, cap_style, fmt_mode)
+local(scx, scy, sr, norm, ang, i, tick_ang, tx1, ty1, tx2, ty2, dx, dy, sw, sh, is_hover, step_amt, nv) (
+  scx = sx(cx); scy = sy(cy); sr = sx(r);
+  norm = max(0, min(1, (val - min_v) / (max_v - min_v)));
+
+  is_hover = (sqrt((mouse_x - scx)^2 + (mouse_y - scy)^2) <= sr * 1.25);
+  (mouse_cap & 1) && !(last_mouse_cap & 1) && is_hover ? (
+    (time_precise() - last_click_time < 0.3) && (last_clicked_id == id) ? (
+      set_slider(id, def_val);
+      active_knob = -1;
+    ) : (
+      active_knob = id;
+      active_min = min_v;
+      active_max = max_v;
+      active_step = step_v;
+      drag_start_y = mouse_y;
+      drag_start_val = val;
+    );
+    last_click_time = time_precise();
+    last_clicked_id = id;
+  );
+
+  is_hover && (mouse_wheel != 0) ? (
+    step_amt = (mouse_cap & 8) ? step_v : max(step_v, (max_v - min_v) / 20);
+    nv = max(min_v, min(max_v, val + (mouse_wheel > 0 ? step_amt : -step_amt)));
+    set_slider(id, floor(nv / step_v + 0.5) * step_v);
+  );
+
+  // Radial black scale tick marks
+  i = 0;
+  loop(11,
+    tick_ang = (-135 + i * 27) * $pi / 180;
+    tx1 = scx + sin(tick_ang) * (sr + sx(1.5));
+    ty1 = scy - cos(tick_ang) * (sr + sx(1.5));
+    tx2 = scx + sin(tick_ang) * (sr + sx(6.5));
+    ty2 = scy - cos(tick_ang) * (sr + sx(6.5));
+    gfx_set(0.12, 0.13, 0.15, (i == 0 || i == 5 || i == 10) ? 0.92 : 0.65);
+    gfx_line(tx1, ty1, tx2, ty2);
+    i += 1;
+  );
+
+  gfx_set(0.10, 0.11, 0.13, 0.32);
+  gfx_circle(scx + sx(3), scy + sy(5), sr * 1.03, 1, 1);
+  gfx_set(0.10, 0.11, 0.13, 0.18);
+  gfx_circle(scx + sx(5), scy + sy(8), sr * 1.04, 1, 1);
+
+  gfx_set(0.32, 0.34, 0.36, 1);
+  gfx_circle(scx, scy, sr, 1, 1);
+  gfx_set(0.76, 0.78, 0.80, 1);
+  gfx_circle(scx - sx(0.6), scy - sy(0.8), sr * 0.96, 1, 1);
+  gfx_set(0.92, 0.93, 0.95, 0.75);
+  gfx_circle(scx - sx(1.2), scy - sy(1.5), sr * 0.88, 1, 1);
+
+  ang = (-135 + norm * 270) * $pi / 180;
+  i = 0;
+  loop(24,
+    tick_ang = (i * 15) * $pi / 180 + ang;
+    tx1 = scx + sin(tick_ang) * (sr * 0.82);
+    ty1 = scy - cos(tick_ang) * (sr * 0.82);
+    tx2 = scx + sin(tick_ang) * (sr * 0.97);
+    ty2 = scy - cos(tick_ang) * (sr * 0.97);
+    gfx_set(0.25, 0.27, 0.30, 0.45);
+    gfx_line(tx1, ty1, tx2, ty2);
+    i += 1;
+  );
+
+  gfx_set(0.12, 0.13, 0.15, 1);
+  gfx_circle(scx, scy, sr * 0.83, 1, 1);
+
+  cap_style == 1 ? (
+    gfx_set(0.36, 0.04, 0.05, 1);
+    gfx_circle(scx, scy, sr * 0.79, 1, 1);
+    gfx_set(0.55, 0.07, 0.07, 1);
+    gfx_circle(scx - sx(1), scy - sy(1.5), sr * 0.73, 1, 1);
+    gfx_set(0.68, 0.14, 0.14, 0.55);
+    gfx_circle(scx - sx(3.5), scy - sy(4.5), sr * 0.42, 1, 1);
+  ) : (
+    gfx_set(0.06, 0.12, 0.22, 1);
+    gfx_circle(scx, scy, sr * 0.79, 1, 1);
+    gfx_set(0.11, 0.21, 0.36, 1);
+    gfx_circle(scx - sx(1), scy - sy(1.5), sr * 0.73, 1, 1);
+    gfx_set(0.22, 0.36, 0.56, 0.48);
+    gfx_circle(scx - sx(3.5), scy - sy(4.5), sr * 0.42, 1, 1);
+  );
+
+  dx = scx + sin(ang) * (sr * 0.58);
+  dy = scy - cos(ang) * (sr * 0.58);
+  gfx_set(0.97, 0.98, 0.99, 1);
+  gfx_circle(dx, dy, sx(2.5), 1, 1);
+
+  gfx_setfont(1, "Arial", sx(11.5), 0);
+  gfx_set(0.08, 0.09, 0.10, 1);
+  gfx_measurestr(label, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sr + sy(12);
+  gfx_drawstr(label);
+
+  fmt_mode == 1 ? (
+    val >= 0 ? sprintf(#str, "+%.1f dB", val) : sprintf(#str, "%.1f dB", val);
+  ) : (
+    sprintf(#str, "%.1f%%", val);
+  );
+  gfx_measurestr(#str, sw, sh);
+  gfx_x = scx - sw * 0.5;
+  gfx_y = scy + sr + sy(29);
+  gfx_drawstr(#str);
+);
+
+// Chrome hex-nut + star-washer + 3D bat-handle toggle hardware
+function draw_toggle_hardware(cx, cy, pos_mode)
+local(scx, scy, i, a0, a1, r_w, r_n, x0, y0, x1, y1, shade, tip_x, tip_y, tip_r) (
+  scx = sx(cx); scy = sy(cy);
+
+  gfx_set(0.08, 0.09, 0.11, 0.35);
+  gfx_circle(scx + sx(2.5), scy + sy(4.5), sx(19), 1, 1);
+
+  i = 0;
+  loop(12,
+    a0 = (i * 30 - 10) * $pi / 180;
+    a1 = (i * 30 + 10) * $pi / 180;
+    r_w = sx(19.5);
+    x0 = scx + sin(a0) * r_w; y0 = scy - cos(a0) * r_w;
+    x1 = scx + sin(a1) * r_w; y1 = scy - cos(a1) * r_w;
+    shade = 0.45 + 0.35 * sin((i * 30 - 45) * $pi / 180) * -1;
+    gfx_set(shade, shade + 0.01, shade + 0.02, 1);
+    gfx_triangle(scx, scy, x0, y0, x1, y1);
+    i += 1;
+  );
+
+  gfx_set(0.24, 0.25, 0.27, 1);
+  gfx_circle(scx, scy, sx(15.5), 1, 1);
+
+  i = 0;
+  loop(6,
+    a0 = (i * 60) * $pi / 180;
+    a1 = ((i + 1) * 60) * $pi / 180;
+    r_n = sx(14.5);
+    x0 = scx + sin(a0) * r_n; y0 = scy - cos(a0) * r_n;
+    x1 = scx + sin(a1) * r_n; y1 = scy - cos(a1) * r_n;
+    shade = (i == 4 || i == 5) ? 0.88 : (i == 0 || i == 3) ? 0.68 : 0.42;
+    gfx_set(shade, shade + 0.01, shade + 0.02, 1);
+    gfx_triangle(scx, scy, x0, y0, x1, y1);
+    i += 1;
+  );
+
+  gfx_set(0.78, 0.80, 0.82, 1);
+  gfx_circle(scx, scy, sx(9.2), 1, 1);
+  gfx_set(0.28, 0.29, 0.31, 1);
+  gfx_circle(scx, scy, sx(8.0), 1, 1);
+  gfx_set(0.70, 0.72, 0.75, 1);
+  gfx_circle(scx, scy, sx(6.2), 1, 1);
+  gfx_set(0.08, 0.09, 0.10, 1);
+  gfx_circle(scx, scy, sx(4.6), 1, 1);
+
+  pos_mode < 0 ? (
+    tip_x = scx + sx(4);
+    tip_y = scy - sy(22);
+    gfx_set(0.08, 0.09, 0.10, 0.30);
+    gfx_line(scx + sx(2), scy + sy(2), tip_x + sx(4), tip_y + sy(5));
+    gfx_circle(tip_x + sx(4), tip_y + sy(5), sx(5.2), 1, 1);
+  ) : pos_mode > 0 ? (
+    tip_x = scx + sx(2);
+    tip_y = scy + sy(22);
+    gfx_set(0.08, 0.09, 0.10, 0.32);
+    gfx_line(scx + sx(2), scy + sy(2), tip_x + sx(4), tip_y + sy(5));
+    gfx_circle(tip_x + sx(4), tip_y + sy(5), sx(5.2), 1, 1);
+  ) : (
+    tip_x = scx + sx(1);
+    tip_y = scy + sy(1.5);
+  );
+
+  pos_mode != 0 ? (
+    gfx_set(0.32, 0.34, 0.36, 1);
+    gfx_triangle(scx - sx(3.2), scy, scx + sx(3.2), scy, tip_x + sx(5.0), tip_y);
+    gfx_triangle(scx - sx(3.2), scy, tip_x - sx(5.0), tip_y, tip_x + sx(5.0), tip_y);
+
+    gfx_set(0.78, 0.80, 0.83, 1);
+    gfx_triangle(scx - sx(2.2), scy, scx + sx(2.0), scy, tip_x + sx(3.6), tip_y);
+    gfx_triangle(scx - sx(2.2), scy, tip_x - sx(3.8), tip_y, tip_x + sx(3.6), tip_y);
+
+    gfx_set(0.96, 0.97, 0.99, 0.9);
+    gfx_line(scx - sx(1.2), scy, tip_x - sx(2.2), tip_y);
+  );
+
+  tip_r = (pos_mode == 0) ? sx(6.2) : sx(5.4);
+  gfx_set(0.30, 0.32, 0.35, 1);
+  gfx_circle(tip_x, tip_y, tip_r, 1, 1);
+  gfx_set(0.76, 0.78, 0.81, 1);
+  gfx_circle(tip_x - sx(0.6), tip_y - sy(0.8), tip_r * 0.88, 1, 1);
+  gfx_set(0.96, 0.97, 0.99, 0.95);
+  gfx_circle(tip_x - sx(1.6), tip_y - sy(1.8), tip_r * 0.42, 1, 1);
+);
+
+function draw_jewel_led(cx, cy, is_lit) local(scx, scy) (
+  scx = sx(cx); scy = sy(cy);
+  is_lit ? (
+    gfx_set(0.95, 0.35, 0.05, 0.30);
+    gfx_circle(scx, scy, sx(9.5), 1, 1);
+    gfx_set(0.30, 0.14, 0.05, 1);
+    gfx_circle(scx, scy, sx(6.4), 1, 1);
+    gfx_set(0.96, 0.38, 0.05, 1);
+    gfx_circle(scx, scy, sx(5.2), 1, 1);
+    gfx_set(1.0, 0.78, 0.32, 0.95);
+    gfx_circle(scx - sx(1.4), scy - sy(1.4), sx(2.2), 1, 1);
+  ) : (
+    gfx_set(0.22, 0.16, 0.14, 1);
+    gfx_circle(scx, scy, sx(6.4), 1, 1);
+    gfx_set(0.34, 0.18, 0.14, 1);
+    gfx_circle(scx, scy, sx(5.0), 1, 1);
+  );
+);
+
+// Handle active knob dragging
+active_knob >= 0 ? (
+  (mouse_cap & 1) ? (
+    sens = ((mouse_cap & 8) ? 0.015 : 0.065) * ((active_max - active_min) / 10);
+    new_val = drag_start_val + (drag_start_y - mouse_y) * sens;
+    new_val = max(active_min, min(active_max, new_val));
+    set_slider(active_knob, floor(new_val / active_step + 0.5) * active_step);
+  ) : (
+    active_knob = -1;
+  );
+);
+
+// ================= 1. BRUSHED STAINLESS STEEL FACEPLATE =================
+i = 0;
+loop(72,
+  t_y = i / 71;
+  lum = 0.69 - 0.16 * t_y + 0.09 * exp(-((t_y - 0.26) / 0.24)^2);
+  gfx_set(lum, lum + 0.008, lum + 0.016, 1);
+  gfx_rect(0, i * (gfx_h / 72), gfx_w, (gfx_h / 72) + 1);
+  i += 1;
+);
+
+i = 0;
+loop(220,
+  y_pos = (i * 1.6) * scale;
+  h_hash = abs(sin(i * 12.9898) * 43758.5453);
+  h_frac = h_hash - floor(h_hash);
+  h_frac > 0.5 ? (
+    gfx_set(0.96, 0.97, 0.99, 0.04 + (h_frac - 0.5) * 0.14);
+  ) : (
+    gfx_set(0.22, 0.24, 0.27, 0.04 + h_frac * 0.12);
+  );
+  gfx_line(0, y_pos, gfx_w, y_pos);
+  i += 1;
+);
+
+i = 0;
+loop(160,
+  h_hash = abs(sin((i + 37) * 78.233) * 19341.123);
+  f1 = h_hash - floor(h_hash);
+  h2 = abs(sin((i + 91) * 41.719) * 28411.77);
+  f2 = h2 - floor(h2);
+  x_s = f1 * gfx_w * 0.85;
+  y_s = f2 * gfx_h;
+  w_s = (40 + f1 * 160) * scale;
+  i % 2 == 0 ? gfx_set(0.98, 0.99, 1.0, 0.09) : gfx_set(0.20, 0.22, 0.25, 0.08);
+  gfx_line(x_s, y_s, x_s + w_s, y_s);
+  i += 1;
+);
+
+gfx_set(0.92, 0.93, 0.95, 0.75);
+gfx_line(0, sy(1), gfx_w, sy(1));
+gfx_set(0.25, 0.27, 0.29, 0.85);
+gfx_rect(0, 0, gfx_w, gfx_h, 0);
+gfx_set(0.18, 0.19, 0.21, 0.9);
+gfx_line(0, gfx_h - 1, gfx_w, gfx_h - 1);
+
+// ================= 2. OFF-WHITE ROUNDED NAMEPLATE =================
+gfx_set(0.12, 0.13, 0.15, 0.28);
+gfx_rect(sx(172), sy(19), sx(340), sy(38));
+gfx_circle(sx(172), sy(24), sx(5), 1, 1);
+gfx_circle(sx(512), sy(24), sx(5), 1, 1);
+gfx_circle(sx(172), sy(52), sx(5), 1, 1);
+gfx_circle(sx(512), sy(52), sx(5), 1, 1);
+
+gfx_set(0.95, 0.94, 0.91, 1);
+gfx_rect(sx(170), sy(14), sx(340), sy(40));
+gfx_rect(sx(165), sy(19), sx(350), sy(30));
+gfx_circle(sx(170), sy(19), sx(5), 1, 1);
+gfx_circle(sx(510), sy(19), sx(5), 1, 1);
+gfx_circle(sx(170), sy(49), sx(5), 1, 1);
+gfx_circle(sx(510), sy(49), sx(5), 1, 1);
+
+gfx_set(0.82, 0.81, 0.78, 0.85);
+gfx_line(sx(170), sy(54), sx(510), sy(54));
+
+gfx_setfont(1, "Arial", sx(22), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("22electrodes Fury Drive", sw, sh);
+gfx_x = sx(340) - sw * 0.5;
+gfx_y = sy(34) - sh * 0.5;
+gfx_drawstr("22electrodes Fury Drive");
+
+// ================= 3. FOOTSWITCH TOGGLE & OVERDRIVE KNOBS =================
+(mouse_cap & 1) && !(last_mouse_cap & 1) && (abs(mouse_x - sx(86)) <= sx(26)) && (abs(mouse_y - sy(162)) <= sy(36)) ? (
+  set_slider(3, slider3 == 0 ? 1 : 0);
+);
+
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("EFFECT", sw, sh);
+gfx_x = sx(86) - sw * 0.5;
+gfx_y = sy(98);
+gfx_drawstr("EFFECT");
+
+draw_jewel_led(86, 124, slider3 == 1);
+draw_toggle_hardware(86, 162, slider3 == 1 ? -1 : 1);
+
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+fx_lbl = slider3 == 1 ? "ACTIVE" : "BYPASS";
+gfx_measurestr(fx_lbl, sw, sh);
+gfx_x = sx(86) - sw * 0.5;
+gfx_y = sy(196);
+gfx_drawstr(fx_lbl);
+
+// 3 Glossy Dome Knobs
+draw_knob(1, 218, 162, 33, slider1, 0, 100, 0.1, 75, "GAIN", 1, 0);
+draw_knob(2, 340, 162, 33, slider2, 0, 100, 0.1, 65, "LEVEL", 0, 0);
+draw_knob(4, 462, 162, 33, slider4, -12, 12, 0.1, 0, "OUTPUT TRIM", 1, 1);
+
+// ================= 4. POWER JEWEL & TOGGLE =================
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("POWER", sw, sh);
+gfx_x = sx(594) - sw * 0.5;
+gfx_y = sy(98);
+gfx_drawstr("POWER");
+
+draw_jewel_led(594, 124, 1);
+draw_toggle_hardware(594, 162, -1);
+
+gfx_setfont(1, "Arial", sx(11), 0);
+gfx_set(0.08, 0.09, 0.10, 1);
+gfx_measurestr("ON", sw, sh);
+gfx_x = sx(594) - sw * 0.5;
+gfx_y = sy(196);
+gfx_drawstr("ON");
+
+last_mouse_cap = mouse_cap;
+mouse_wheel = 0;

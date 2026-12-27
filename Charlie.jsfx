@@ -1,6 +1,6 @@
 desc:22electrodes Charlie Amp (Gain Channel)
 author: garrettendi, Google Gemini
-version: 2.0.0
+version: 2.1.0
 tags:guitar amp
 
 slider1:5.5<0,10,0.1>-Gain (ECC83 Cascaded)
@@ -141,19 +141,20 @@ local(R1, R2, R3, R4, C1, C2, C3, Rb, Rm, t, b1, b2, b3, a1, a2, a3, K, K2, K3, 
 );
 
 // Non-linear waveshapers (ECC83 Triode & Dirty JFET Boost)
-function triode_clip(x, bias) local(y) (
-  x += bias;
-  y = x >= 0 ? (x / (1 + abs(x))) : (x / (1 + 0.65*abs(x)));
-  y - (bias / (1 + abs(bias)));
+function triode_clip(x, bias, rail) local(u, y, y0) (
+  u = x / rail + bias;
+  y = u >= 0 ? (u / (1 + abs(u))) : (u / (1 + 0.65*abs(u)));
+  y0 = bias / (1 + abs(bias));
+  rail * (y - y0);
 );
 
 function dirty_jfet_boost(x, drive, dirt) local(u, rail, y, y0) (
-  // Dirty JFET boost stage feeding the ECC83 valves:
+  // Dirty JFET boost stage feeding the ECC83 valves with headroom for external pedals:
   // Low boost stays open; higher boost lowers headroom rail and adds asymmetrical grit
-  u = x * drive + 0.14 * dirt;
-  rail = 1.60 - 0.90 * dirt;
+  u = x * drive + 0.12 * dirt;
+  rail = 2.80 - 1.30 * dirt;
   y  = rail * (2/$pi) * atan(($pi/2) * (u / rail));
-  y0 = rail * (2/$pi) * atan(($pi/2) * ((0.14 * dirt) / rail));
+  y0 = rail * (2/$pi) * atan(($pi/2) * ((0.12 * dirt) / rail));
   y - y0;
 );
 
@@ -181,30 +182,31 @@ cab_lp2L.biquad_init(); cab_lp2R.biquad_init();
 dc_x1L = dc_y1L = dc_x1R = dc_y1R = 0;
 
 function update_dsp() (
-  gain_drive = 1.0 + ((slider1 / 10)^1.65) * 14.0;
+  gain_norm = slider1 / 10;
+  gain_drive = 0.85 + (gain_norm^1.65) * 7.8;
   is_highgain = slider2;
   boost_norm = slider3 / 10;
-  boost_drive = 1.8 * (16.0^boost_norm);
+  boost_drive = 1.05 * (6.5^boost_norm);
   boost_dirt = boost_norm^0.85;
-  stage2_drive = gain_drive * (is_highgain ? (1.05 + boost_norm * 1.45) : 0.72);
-  hg_out_trim = is_highgain ? (0.92 / (1.0 + 0.22 * boost_norm)) : 1.0;
+  stage2_drive = (0.75 + gain_norm * 1.45) * (is_highgain ? (1.15 + boost_norm * 1.15) : 0.75);
+  hg_out_trim = is_highgain ? (0.95 / (1.0 + 0.15 * boost_norm)) : 1.0;
 
   pres_db = (slider7 - 5) * 2.2;
-  pwr_drive = 0.8 + (slider8 * 0.25);
+  pwr_drive = 0.65 + (slider8 * 0.16);
   out_gain = 10^(slider9 / 20);
   use_cab = slider10;
 
-  // Update Filter Coefficients (tighten low-end and push mids in High Gain mode)
-  in_hpfL.set_hpf(is_highgain ? 125 : 85, 0.707);
-  in_hpfR.set_hpf(is_highgain ? 125 : 85, 0.707);
-  inter_hpfL.set_hpf(95, 0.707); inter_hpfR.set_hpf(95, 0.707);
-  inter_lpfL.set_lpf(4800, 0.707); inter_lpfR.set_lpf(4800, 0.707);
+  // Update Filter Coefficients (preserve pedal tightness & mid push contrast)
+  in_hpfL.set_hpf(is_highgain ? 95 : 75, 0.707);
+  in_hpfR.set_hpf(is_highgain ? 95 : 75, 0.707);
+  inter_hpfL.set_hpf(90, 0.707); inter_hpfR.set_hpf(90, 0.707);
+  inter_lpfL.set_lpf(6500, 0.707); inter_lpfR.set_lpf(6500, 0.707);
 
   // Dirty boost pre-clipping mid push + subtle fizz control
-  hg_pushL.set_peaking(1150, 0.85, is_highgain ? (0.5 + boost_norm * 4.0) : 0);
-  hg_pushR.set_peaking(1150, 0.85, is_highgain ? (0.5 + boost_norm * 4.0) : 0);
-  hg_darkL.set_highshelf(3400, 0.707, is_highgain ? -1.5 : 0);
-  hg_darkR.set_highshelf(3400, 0.707, is_highgain ? -1.5 : 0);
+  hg_pushL.set_peaking(1150, 0.85, is_highgain ? (0.5 + boost_norm * 2.5) : 0);
+  hg_pushR.set_peaking(1150, 0.85, is_highgain ? (0.5 + boost_norm * 2.5) : 0);
+  hg_darkL.set_highshelf(3400, 0.707, is_highgain ? -0.5 : 0);
+  hg_darkR.set_highshelf(3400, 0.707, is_highgain ? -0.5 : 0);
 
   // Coupled interactive passive 3-band tone stack
   tsL.tonestack_set(slider4 / 10, slider5 / 10, slider6 / 10);
@@ -254,28 +256,28 @@ is_highgain ? (
   sR = hg_darkR.biquad_proc(dirty_jfet_boost(sR, boost_drive, boost_dirt));
 );
 
-// 3. Cascaded ECC83 (12AX7) Twin-Triode Preamp Stages
-sL = triode_clip(sL * gain_drive, 0.15);
+// 3. Cascaded ECC83 (12AX7) Twin-Triode Preamp Stages (higher stage 1 rail for pedal headroom)
+sL = triode_clip(sL * gain_drive, 0.15, 2.4);
 sL = inter_hpfL.biquad_proc(inter_lpfL.biquad_proc(sL));
-sL = triode_clip(sL * stage2_drive, -0.18) * hg_out_trim;
+sL = triode_clip(sL * stage2_drive, -0.18, 1.35) * hg_out_trim;
 
-sR = triode_clip(sR * gain_drive, 0.15);
+sR = triode_clip(sR * gain_drive, 0.15, 2.4);
 sR = inter_hpfR.biquad_proc(inter_lpfR.biquad_proc(sR));
-sR = triode_clip(sR * stage2_drive, -0.18) * hg_out_trim;
+sR = triode_clip(sR * stage2_drive, -0.18, 1.35) * hg_out_trim;
 
 // 4. Coupled Interactive Passive 3-Band Tone Stack
 sL = tsL.tonestack_proc(sL);
 sR = tsR.tonestack_proc(sR);
 
-// 5. Discrete Power Amp Stage (Low Damping Factor Resonance + Presence + Soft Clip)
+// 5. Discrete Power Amp Stage (Low Damping Factor Resonance + Presence + Soft Clip with Headroom)
 sL = pwr_resL.biquad_proc(sL);
 sL = pwr_presL.biquad_proc(sL);
-sL = (2/$pi) * atan(sL * pwr_drive);
+sL = 1.45 * (2/$pi) * atan((sL * pwr_drive) / 1.45);
 sL = aa_lpfL.biquad_proc(sL);
 
 sR = pwr_resR.biquad_proc(sR);
 sR = pwr_presR.biquad_proc(sR);
-sR = (2/$pi) * atan(sR * pwr_drive);
+sR = 1.45 * (2/$pi) * atan((sR * pwr_drive) / 1.45);
 sR = aa_lpfR.biquad_proc(sR);
 
 // 6. Simulated 1x12 Cabinet & Silver 12" Speaker

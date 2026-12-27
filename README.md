@@ -39,7 +39,7 @@ The following were never finished and are unlikely to be developed further:
 
 Charlie
 
-<img width="1184" height="477" alt="Charlie003" src="https://github.com/user-attachments/assets/6b097d33-7a06-4de0-8dbb-177db5ce02bb" />
+<img width="1184" height="477" alt="Charlie004" src="https://github.com/user-attachments/assets/387b671b-18b2-4700-a1c5-c5298dd1de71" />
 
 Fury Drive
 
@@ -48,6 +48,11 @@ Fury Drive
 Pincher
 
 <img width="964" height="457" alt="Pincher001" src="https://github.com/user-attachments/assets/bc5218b9-a57a-4d80-b828-cdc3c03f2d73" />
+
+Pony
+
+<img width="884" height="457" alt="Pony001" src="https://github.com/user-attachments/assets/a937b191-d863-4913-8090-b25eff1988a6" />
+
 
 Robin
 

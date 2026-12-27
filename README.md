@@ -41,6 +41,10 @@ Charlie
 
 <img width="1184" height="477" alt="Charlie003" src="https://github.com/user-attachments/assets/6b097d33-7a06-4de0-8dbb-177db5ce02bb" />
 
+Fury Drive
+
+<img width="804" height="457" alt="FuryDrive001" src="https://github.com/user-attachments/assets/b939a5b5-62f6-4529-9303-459502bd82ba" />
+
 Pincher
 
 <img width="964" height="457" alt="Pincher001" src="https://github.com/user-attachments/assets/bc5218b9-a57a-4d80-b828-cdc3c03f2d73" />

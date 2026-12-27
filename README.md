@@ -30,6 +30,7 @@ Further development needed:
 * _Mr Randy_ - a physically modelled electric guitar.
 * _Mr Strummer_ - an emulation of an acoustic guitar that strums or plucks.
 * _Phaser_ - an emulation of an MXR Phase 90 phaser pedal.
+* _String Theory_ - an emulation of the original EHX Clone Theory pedal.
 
 The following were never finished and are unlikely to be developed further:
 

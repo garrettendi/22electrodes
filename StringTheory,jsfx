@@ -1,0 +1,157 @@
+desc:22electrongs String Theory (1970s Vintage Sim)
+tags: guitar chorus vibrator
+author: garrettendi, Google Gemini
+version: 0.1.0
+// Simulates the original 3-knob + slide-switch 1970s Electro-Harmonix Clone Theory
+
+slider1:0.5<0,1,0.001>Chor / Vib (Dry-Wet Blend)
+slider2:0.35<0,1,0.001>Rate (LFO Speed)
+slider3:0.5<0,1,0.001>Depth (Sweep Width)
+slider4:0<0,2,1{Chorus / Vibrato (Standard),Edge / Flange (Feedback),Stereo Mod (Inverted Wet)}>Mode Switch
+slider5:0.25<0,1,0.01>BBD Grit & Clock Character
+
+@init
+// Buffer setup for BBD delay line (max ~50ms at up to 192kHz)
+buf_size = 16384;
+buf_l = 0;
+buf_r = buf_size;
+write_pos = 0;
+
+// LFO phase
+lfo_phase = 0;
+
+// Filter states (Pre-emphasis / De-emphasis / Light BBD Anti-Aliasing)
+lp_in_l = lp_in_r = 0;
+lp_out1_l = lp_out1_r = 0;
+lp_out2_l = lp_out2_r = 0;
+hp_dc_l = hp_dc_r = 0;
+fb_l = fb_r = 0;
+
+// Soft saturation helper (op-amp / BBD headroom)
+function soft_clip(x) (
+  x = max(-1.5, min(1.5, x));
+  x - (x * x * x) * 0.148148;
+);
+
+// Cubic Hermite interpolation for smooth, artifact-free BBD pitch modulation
+function read_delay(buf, delay_samples) local(read_pos, i0, i1, i2, i3, frac, y0, y1, y2, y3, c0, c1, c2, c3) (
+  read_pos = write_pos - delay_samples;
+  while (read_pos < 0) ( read_pos += buf_size; );
+  while (read_pos >= buf_size) ( read_pos -= buf_size; );
+
+  i1 = floor(read_pos);
+  frac = read_pos - i1;
+  i0 = (i1 - 1 + buf_size) % buf_size;
+  i2 = (i1 + 1) % buf_size;
+  i3 = (i1 + 2) % buf_size;
+
+  y0 = buf[i0];
+  y1 = buf[i1];
+  y2 = buf[i2];
+  y3 = buf[i3];
+
+  c0 = y1;
+  c1 = 0.5 * (y2 - y0);
+  c2 = y0 - 2.5 * y1 + 2.0 * y2 - 0.5 * y3;
+  c3 = 0.5 * (y3 - y0) + 1.5 * (y1 - y2);
+
+  ((c3 * frac + c2) * frac + c1) * frac + c0;
+);
+
+@slider
+// Chor/Vib control: 0.5 is equal mix (classic Chorus), 1.0 is 100% wet (Vibrato)
+wet_mix = slider1;
+dry_mix = 1.0 - max(0, (slider1 - 0.5) * 2.0);
+// Keep dry signal at full unity from 0.0 to 0.5, just like the original blend pot
+slider1 <= 0.5 ? (
+  dry_mix = 1.0;
+  wet_mix = slider1 * 2.0;
+) : (
+  dry_mix = 1.0 - (slider1 - 0.5) * 2.0;
+  wet_mix = 1.0;
+);
+
+// LFO Rate: exponential curve from ~0.15 Hz to ~9.5 Hz
+lfo_hz = 0.15 * exp(slider2 * 4.15);
+lfo_inc = lfo_hz / srate;
+
+// Depth & Mode adjustments
+mode = slider4;
+depth = slider3;
+grit = slider5;
+
+// Original Clone Theory uses very light filtering (~7.5 kHz cutoff) giving it its bright "edge"
+bbd_cutoff = 7500 - (grit * 1500);
+lp_coeff = 1.0 - exp(-2.0 * $pi * bbd_cutoff / srate);
+hp_coeff = 1.0 - exp(-2.0 * $pi * 35.0 / srate);
+
+// Feedback for the "Edge / Vibraflange" switch position found on vintage units
+feedback_amt = (mode == 1) ? 0.42 : 0.05;
+
+@sample
+// 1. LFO Generation (Triangle wave, matching the CD4047 / op-amp LFO in the pedal)
+lfo_phase += lfo_inc;
+lfo_phase >= 1.0 ? lfo_phase -= 1.0;
+tri = 1.0 - 4.0 * abs(lfo_phase - 0.5); // -1 to +1 triangle
+
+// 2. Delay Time Calculation (BBD Clock Frequency Modulation)
+// In a real BBD, LFO modulates clock frequency, which bends delay time non-linearly
+base_delay_ms = (mode == 1) ? 3.2 : 5.8;
+sweep_ms = (mode == 1) ? (2.4 * depth) : (4.6 * depth);
+
+// Slight asymmetric clock-period bend characteristic of MN3007 / SAD1024 circuits
+mod_signal = tri + (0.12 * tri * tri);
+delay_ms = max(0.8, base_delay_ms + (mod_signal * sweep_ms));
+delay_samples = delay_ms * 0.001 * srate;
+
+// 3. Input Pre-Emphasis & Feedback Injection (RC4558 op-amp stage)
+in_l = spl0 + (fb_l * feedback_amt);
+in_r = spl1 + (fb_r * feedback_amt);
+
+// Subtle analog soft-clipping before the BBD
+in_l = soft_clip(in_l * (1.0 + grit * 0.4));
+in_r = soft_clip(in_r * (1.0 + grit * 0.4));
+
+// Input anti-aliasing 1-pole lowpass
+lp_in_l += lp_coeff * (in_l - lp_in_l);
+lp_in_r += lp_coeff * (in_r - lp_in_r);
+
+// Write to BBD circular buffer
+buf_l[write_pos] = lp_in_l;
+buf_r[write_pos] = lp_in_r;
+
+// 4. Read from BBD Delay Line
+wet_l = read_delay(buf_l, delay_samples);
+wet_r = read_delay(buf_r, delay_samples);
+
+// 5. BBD Output Reconstruction Filter (2-pole light filtering + subtle clock hiss/grit)
+noise = (rand(2.0) - 1.0) * 0.00035 * grit;
+wet_l = soft_clip(wet_l + noise);
+wet_r = soft_clip(wet_r + noise);
+
+lp_out1_l += lp_coeff * (wet_l - lp_out1_l);
+lp_out2_l += lp_coeff * (lp_out1_l - lp_out2_l);
+
+lp_out1_r += lp_coeff * (wet_r - lp_out1_r);
+lp_out2_r += lp_coeff * (lp_out1_r - lp_out2_r);
+
+// DC blocking high-pass
+hp_dc_l += hp_coeff * (lp_out2_l - hp_dc_l);
+hp_dc_r += hp_coeff * (lp_out2_r - hp_dc_r);
+
+final_wet_l = lp_out2_l - hp_dc_l;
+final_wet_r = lp_out2_r - hp_dc_r;
+
+// Store feedback state
+fb_l = final_wet_l;
+fb_r = final_wet_r;
+
+// 6. Output Mixing & Stereo Mode
+// In Stereo Mod, the right channel wet signal is phase-inverted (like the EHX Stereo Output jack)
+out_wet_r = (mode == 2) ? -final_wet_r : final_wet_r;
+
+spl0 = (spl0 * dry_mix) + (final_wet_l * wet_mix);
+spl1 = (spl1 * dry_mix) + (out_wet_r * wet_mix);
+
+// Advance buffer pointer
+write_pos = (write_pos + 1) % buf_size;

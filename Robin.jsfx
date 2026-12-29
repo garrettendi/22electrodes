@@ -1,6 +1,6 @@
 desc:22electrodes Robin Amp Sim
 author: garrettendi, Google Gemini
-version: 2.1.0
+version: 2.1.1
 tags: guitar amp distortion clean overdrive transtube
 
 slider1:1<0,1,1{Clean,Lead (Drive)}>-Channel Select
@@ -234,8 +234,8 @@ function update_dsp() (
       pre_gain = 0.40 * (12.0 ^ g_norm);
       in_hp.biquad_hp(75, 0.75);
       pre_attack.biquad_peak(1300, 0.85, 1.5);
-      inter_hp.biquad_hp(95, 0.75);
-      inter_lp.biquad_lp(6500, 0.75);
+      inter_hp.biquad_hp(95 * 0.5, 0.75);
+      inter_lp.biquad_lp(6500 * 0.5, 0.75);
       post_lp.biquad_lp(6800, 0.75);
       voice_low.biquad_lowshelf(105, 0.85, 1.5);
       voice_notch.biquad_peak(680, 0.95, 1.0);
@@ -254,9 +254,9 @@ function update_dsp() (
       pre_gain = 0.44 * (14.5 ^ g_norm);
       in_hp.biquad_hp(80, 0.75);
       pre_attack.biquad_peak(1150, 0.85, 2.0);
-      inter_hp.biquad_hp(105, 0.75);
-      inter_lp.biquad_lp(6500, 0.75);
-      post_lp.biquad_lp(6800, 0.80);
+      inter_hp.biquad_hp(105 * 0.5, 0.75);
+      inter_lp.biquad_lp(6200 * 0.5, 0.75);
+      post_lp.biquad_lp(6600, 0.80);
       voice_low.biquad_lowshelf(120, 0.85, 1.5);
       voice_notch.biquad_peak(850, 0.85, 3.5);
       voice_chime.biquad_peak(2150, 0.85, 3.2);
@@ -270,26 +270,28 @@ function update_dsp() (
       asym_amt = 0.22;
       lead_makeup = 0.80 * (1.0 + max(0, 0.30 - g_norm) * 2.8);
     ) : (
-      // Lead Modern: Tight, aggressively scooped Metallica / Megadeth thrash metal
-      pre_gain = 0.46 * (17.0 ^ g_norm);
-      in_hp.biquad_hp(100, 0.80);
-      pre_attack.biquad_peak(1350, 0.85, 2.2);
-      inter_hp.biquad_hp(120, 0.80);
-      inter_lp.biquad_lp(6800, 0.75);
-      post_lp.biquad_lp(7000, 0.80);
-      voice_low.biquad_lowshelf(95, 0.85, 4.5);
-      voice_notch.biquad_peak(680, 0.95, -10.0);
-      voice_chime.biquad_peak(2500, 0.95, 4.0);
-      voice_shelf.biquad_highshelf(4200, 0.75, 1.5);
-      stage1_drive = 0.95 + 0.85 * g_norm;
-      stage2_drive = 1.05 + 1.40 * g_norm;
-      diode_drive = 0.75 + 0.95 * g_norm;
-      stage3_drive = 1.00 + 1.30 * g_norm;
-      stage4_drive = 1.00 + 1.10 * g_norm;
-      clip_hardness = 1.75 + 0.95 * g_norm;
-      asym_amt = 0.14;
-      lead_makeup = 0.82 * (1.0 + max(0, 0.30 - g_norm) * 2.8);
+      // Lead Tight (Modern): Surgical sub-tightening & controlled soft-knee metal saturation (pedal-friendly, zero fizz)
+      pre_gain = 0.54 * (16.5 ^ g_norm);
+      in_hp.biquad_hp(115, 0.75);
+      pre_attack.biquad_peak(1300, 0.85, 2.0);
+      inter_hp.biquad_hp(130 * 0.5, 0.75);
+      inter_lp.biquad_lp(5800 * 0.5, 0.75);
+      post_lp.biquad_lp(5500, 0.80);
+      voice_low.biquad_lowshelf(100, 0.85, 2.5);
+      voice_notch.biquad_peak(600, 0.85, -5.5);
+      voice_chime.biquad_peak(2100, 0.90, 2.5);
+      voice_shelf.biquad_highshelf(3800, 0.75, -1.5);
+      stage1_drive = 0.95 + 0.72 * g_norm;
+      stage2_drive = 1.02 + 1.15 * g_norm;
+      diode_drive = 0.74 + 0.78 * g_norm;
+      stage3_drive = 0.96 + 0.95 * g_norm;
+      stage4_drive = 0.90 + 0.60 * g_norm;
+      clip_hardness = 1.48 + 0.37 * g_norm;
+      asym_amt = 0.08;
+      lead_makeup = 1.02 * (1.0 + max(0, 0.30 - g_norm) * 2.8);
     );
+
+    aa_lp.biquad_lp(min(srate * 0.42, 16000) * 0.5, 0.7071);
 
     // Wide-authority post-clipping 3-band EQ (+/- 13 to 15 dB)
     eq_low.biquad_lowshelf(105, 0.85, (slider5 - 5.0) * 2.6);
@@ -321,6 +323,7 @@ clean_bright.biquad_init();
 pre_attack.biquad_init();
 inter_lp.biquad_init();
 inter_hp.biquad_init();
+aa_lp.biquad_init();
 post_lp.biquad_init();
 voice_low.biquad_init();
 voice_notch.biquad_init();
@@ -347,6 +350,7 @@ cr.dc = 0;
 s3.bias = s3.dc = 0;
 s4.bias = s4.dc = 0;
 pwr_env = 0;
+prev_lead = 0;
 
 active_knob = -1;
 last_click_time = 0;
@@ -365,6 +369,7 @@ s = q12.transtube_clip(s, 1.05, 4.5, 0.08, 1.45) * pre_gain;
 
 channel == 0 ? (
   // Clean Channel: Bright treble-bleed + Q3/Q4 pair + SW3 Passive Tone Stack + 3-Band EQ
+  prev_lead = 0;
   s = clean_bright.biquad_process(s);
   s = c1.transtube_clip(s, clean_drive, 1.70, asym_amt, clip_hardness);
   s = ts.tonestack_proc(s);
@@ -376,20 +381,27 @@ channel == 0 ? (
   s = eq_high.biquad_process(s);
   s *= 0.65;
 ) : (
-  // Lead Channel: Pre-attack shaping -> 4 cascaded metal stages + interstage filters -> Surgical EQ
-  s = pre_attack.biquad_process(s);
+  // Lead Channel: Pre-attack shaping -> 2x oversampled cascaded metal stages -> Surgical EQ
+  s_pre = pre_attack.biquad_process(s);
 
-  s = s1.transtube_clip(s, stage1_drive, 3.0, asym_amt, clip_hardness);
-  s = inter_hp.biquad_process(s);
+  os_i = 0;
+  loop(2,
+    up = prev_lead + (s_pre - prev_lead) * ((os_i + 1) * 0.5);
+    u = s1.transtube_clip(up, stage1_drive, lead_mode == 2 ? 2.9 : 3.0, asym_amt, clip_hardness);
+    u = inter_hp.biquad_process(u);
 
-  s = s2.transtube_clip(s, stage2_drive, 1.9, asym_amt, clip_hardness);
-  s = inter_lp.biquad_process(s);
-  s = cr.cr8_cr9_clip(s, diode_drive);
+    u = s2.transtube_clip(u, stage2_drive, lead_mode == 2 ? 1.85 : 1.9, asym_amt, clip_hardness);
+    u = inter_lp.biquad_process(u);
+    u = cr.cr8_cr9_clip(u, diode_drive);
 
-  s = s3.transtube_clip(s, stage3_drive, 1.30, asym_amt, clip_hardness);
-  lead_mode >= 1 ? (
-    s = s4.transtube_clip(s, stage4_drive, 1.20, asym_amt, clip_hardness);
+    u = s3.transtube_clip(u, stage3_drive, lead_mode == 2 ? 1.35 : 1.30, asym_amt, clip_hardness);
+    lead_mode >= 1 ? (
+      u = s4.transtube_clip(u, stage4_drive, lead_mode == 2 ? 1.45 : 1.20, asym_amt, clip_hardness);
+    );
+    s = aa_lp.biquad_process(u);
+    os_i += 1;
   );
+  prev_lead = s_pre;
   s = post_lp.biquad_process(s);
 
   // Post-distortion tone shaping & high-authority 3-band EQ (never re-clipped into fuzz)
